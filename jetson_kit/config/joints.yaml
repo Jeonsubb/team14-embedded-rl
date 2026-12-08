@@ -22,11 +22,14 @@ sign:
   wrist_roll: 1
   gripper: 1
 
+# ROS 관절각 = 엔코더 각 + zero_offset_rad.
+# 2026-12-08 Lab 410 큐브-터치 보정 6점(턱 끝을 작업판에 댄 자세)으로 맞춘 값입니다. 이 값이 0이면 시뮬보다
+# 작업판이 약 12~21 mm 높게 계산되어, 정책이 작업판 아래로 내려가려다 막혀 큐브를 잡지 못했습니다 (12-08 실물 시험).
 zero_offset_rad:
   shoulder_pan: 0.0
-  shoulder_lift: 0.0
-  elbow_flex: 0.0
-  wrist_flex: 0.0
+  shoulder_lift: 0.0368
+  elbow_flex: -0.0210
+  wrist_flex: 0.0965
   wrist_roll: 0.0
   gripper: 0.0
 

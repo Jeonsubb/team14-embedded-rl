@@ -240,8 +240,9 @@ def main() -> None:
             print("  [WARN] 재투영 오차가 3.5 mm를 초과했습니다. 클릭/터치 시 큐브가 밀리지 않았는지 확인 후 재보정을 권장합니다.")
         if z_spread > 5.0:
             print("  [WARN] 5개 지점의 터치 깊이(Z) 편차가 5.0 mm를 초과했습니다. 5곳 모두 같은 깊이로 재보정하세요.")
-    if np.mean(robot_z_mm) < 0.0 or np.mean(robot_z_mm) > 25.0:
-        print("  [WARN] 평균 FK Z 값이 정상 범위(약 9~14 mm)에서 크게 벗어났습니다. config/joints.yaml의 zero_offset_rad를 점검하세요.")
+    if np.mean(robot_z_mm) < -6.0 or np.mean(robot_z_mm) > 15.0:
+        print("  [WARN] 평균 FK Z 값이 정상 범위(Lab 410 영점 보정 후 약 0~10 mm)에서 크게 벗어났습니다. "
+              "arm_io_node.py를 config/joints.yaml(zero_offset_rad 보정값 포함)로 다시 실행했는지 점검하세요.")
     print("=" * 72)
 
 
