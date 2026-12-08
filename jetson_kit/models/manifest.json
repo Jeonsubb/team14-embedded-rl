@@ -17,6 +17,6 @@
     0.025,
     0.025
   ],
-  "max_export_diff": 2.771615982055664e-06,
-  "source_model": "runs/v4_pos_g2/best_model_step100k.zip"
+  "max_export_diff": 3.3974647521972656e-06,
+  "source_model": "runs/v4_pos_g3b_cur/ckpt_200000.zip"
 }

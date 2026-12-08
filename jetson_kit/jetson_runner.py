@@ -14,7 +14,9 @@ Features:
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
+import re
 from datetime import datetime
 import json
 import signal
@@ -26,7 +28,7 @@ import numpy as np
 import yaml
 
 from camera_io import TopCameraSource, load_hsv_config
-from kinematics import ArmKinematics
+from kinematics import CHAIN_OFFSETS, ArmKinematics
 from vision import HomographyMapper, OpenCVCubeDetector, YoloHybridCubeDetector
 
 KIT = Path(__file__).resolve().parent
@@ -34,6 +36,128 @@ GRIP_LOW_RAD = 0.04
 GRIP_HIGH_RAD = 0.68
 # Lab 410 wrist camera cable: the real wrist_roll must stay in this range (negative roll winds the cable).
 REAL_SAFE_ROLL_RAD = (0.05, 2.90)
+# Checkerboard coordinates of the 5 calibrate_arm_camera.py touch points (same order as its POINT_LABELS)
+KIT_BOARD_POINTS_M = [(0.270, 0.0), (0.270, 0.060), (0.270, -0.060), (0.300, 0.0), (0.390, 0.0)]
+# shoulder_pan rotates about this base_link XY point; FK(pan + d) == rotate(FK, -d) about it
+PAN_AXIS_XY = np.array(CHAIN_OFFSETS[0, :2], dtype=np.float64)
+MAX_BOARD_ALIGN_RAD = np.deg2rad(10.0)
+
+
+def _rot2(a: float) -> np.ndarray:
+    return np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]], dtype=np.float64)
+
+
+def estimate_board_alignment(h_raw: dict) -> tuple[float, np.ndarray, int]:
+    """Board yaw relative to the real robot from hand-eye touch points.
+
+    Returns (alpha, residual_xy_m, n_points). Rotating the robot frame by alpha about the shoulder_pan axis
+    (equivalently shoulder_pan_virtual = shoulder_pan_real - alpha) puts the checkerboard back at its simulation
+    pose; residual_xy_m is the translation that remains (the policy is trained for ~+-12 mm of it).
+    """
+    board, robot = [], []
+    pts = h_raw.get("calibration_points_robot_xy")
+    if pts is not None and len(pts) == len(KIT_BOARD_POINTS_M):
+        board, robot = list(KIT_BOARD_POINTS_M), [list(map(float, p[:2])) for p in pts]
+    elif "samples" in h_raw:  # Lab 410 shared touch_h.json format: labels carry "(x_mm, y_mm)"
+        smp = h_raw["samples"]
+        if isinstance(smp, str):
+            smp = ast.literal_eval(smp)
+        for sm in smp:
+            # labels end with "..., x_mm, y_mm)" e.g. "(270, +60)" or "(빨간 점에서 위로 2칸, 390, 0)"
+            m = re.search(r"([-+]?\d+(?:\.\d+)?),\s*([-+]?\d+(?:\.\d+)?)\)\s*$", str(sm.get("label", "")))
+            if m and "fk_xyz_m" in sm:
+                board.append((float(m.group(1)) / 1000.0, float(m.group(2)) / 1000.0))
+                robot.append([float(v) for v in sm["fk_xyz_m"][:2]])
+    if len(board) < 3:
+        return 0.0, np.zeros(2), len(board)
+    B, P = np.asarray(board, dtype=np.float64), np.asarray(robot, dtype=np.float64)
+    Hm = (B - B.mean(0)).T @ (P - P.mean(0))
+    theta = float(np.arctan2(Hm[0, 1] - Hm[1, 0], Hm[0, 0] + Hm[1, 1]))   # board -> robot yaw
+    alpha = -theta
+    V = PAN_AXIS_XY + (P - PAN_AXIS_XY) @ _rot2(alpha).T
+    return alpha, (V - B).mean(0), len(B)
+
+
+# ---- 접힌 시작 자세 (Lab 410 규정: 팔을 접은 상태에서 시작) ----
+# 접힌 자세에서는 위 카메라가 작업판을 가리지 않으므로 큐브 위치를 먼저 확정하고, 안전 경로로 준비 자세까지 편 뒤 정책을 시작한다.
+UNFOLD_VEL_RAD_S = np.array([0.30, 0.30, 0.30, 0.40, 0.45, 0.50], dtype=np.float64)  # arm_io_node 한계(0.35/0.35/0.35/0.45/0.55/0.60)보다 낮게
+UNFOLD_RAMP_S = 0.5
+CUBE_ZONE_X_M = 0.235       # 큐브가 놓이는 구역 시작 (x 0.27 m - 큐브 반폭 - 여유)
+UNFOLD_SAFE_Z_M = 0.050     # 큐브 구역 위를 지날 때 집게 핀치점·패드의 최저 높이 (큐브 윗면 0.020 m)
+UNFOLD_ABORT_Z_M = 0.032
+FOLDED_LIFT_RAD = -1.0      # shoulder_lift가 이보다 작으면 접힌 자세로 본다
+OBSERVE_FRAMES = 8
+OBSERVE_SPREAD_M = 0.004
+OBSERVE_TIMEOUT_S = 12.0
+AREA_GATE_RATIO = 0.6       # 집게가 열린 동안 면적이 기준의 60% 미만이면 (팔에 일부 가림) 위치를 갱신하지 않는다
+JAW_HOLD_RAD = 0.35         # 시뮬 기준 그리퍼 각이 이보다 작으면 큐브를 쥔 상태로 본다
+SETTLE_TOL_RAD = 0.06
+RELEASE_MIN_JAW_RAD = 0.45  # task.yaml release_min_jaw_rad (시뮬 성공 판정과 같은 값)
+SUCCESS_HOLD_S = 1.0        # 집었다가 목표 안에서 놓은 상태가 이 시간 유지되면 정책을 멈춘다 (시뮬은 성공 시 에피소드 종료)
+
+
+def _trap_s(t: float, T: float, Tr: float) -> float:
+    """Trapezoidal time scaling 0 -> 1 over T seconds with Tr-second ramps (peak rate 1/(T-Tr))."""
+    if t <= 0.0:
+        return 0.0
+    if t >= T:
+        return 1.0
+    vmax = 1.0 / (T - Tr)
+    a = vmax / Tr
+    if t < Tr:
+        return 0.5 * a * t * t
+    if t < T - Tr:
+        return 0.5 * a * Tr * Tr + vmax * (t - Tr)
+    tt = T - t
+    return 1.0 - 0.5 * a * tt * tt
+
+
+def plan_joint_path(q_from: np.ndarray, q_to: np.ndarray, hz: float,
+                    vel: np.ndarray = UNFOLD_VEL_RAD_S, ramp_s: float = UNFOLD_RAMP_S) -> list[np.ndarray]:
+    """Synchronized joint-space path (all joints arrive together, each joint peak speed <= vel)."""
+    q_from = np.asarray(q_from, dtype=np.float64)
+    q_to = np.asarray(q_to, dtype=np.float64)
+    t_cruise = max(float(np.max(np.abs(q_to - q_from) / vel)), 1.0 / hz)
+    Tr = min(ramp_s, t_cruise)
+    T = t_cruise + Tr
+    n = int(np.ceil(T * hz))
+    return [q_from + _trap_s(k / hz, T, Tr) * (q_to - q_from) for k in range(1, n + 1)]
+
+
+def zone_min_z(path: list[np.ndarray], kin: ArmKinematics) -> float:
+    """Lowest pinch/pad height while the jaws are above the cube zone (x > CUBE_ZONE_X_M)."""
+    zmin = float("inf")
+    for q in path:
+        pinch = kin.fk(q[:5])[0]
+        p_fixed, p_moving, _, _ = kin.jaw_pads(q)
+        for p in (pinch, p_fixed, p_moving):
+            if p[0] > CUBE_ZONE_X_M:
+                zmin = min(zmin, float(p[2]))
+    return zmin
+
+
+def plan_unfold(q_from: np.ndarray, q_to: np.ndarray, kin: ArmKinematics, hz: float) -> tuple[list[np.ndarray], str, float]:
+    """Folded start -> ready. Straight synchronized path if it clears the cube zone, else wrist first."""
+    path = plan_joint_path(q_from, q_to, hz)
+    z = zone_min_z(path, kin)
+    if z >= UNFOLD_SAFE_Z_M:
+        return path, "straight", z
+    mid = np.asarray(q_from, dtype=np.float64).copy()
+    mid[3] = q_to[3]
+    mid[5] = q_to[5]
+    path2 = plan_joint_path(q_from, mid, hz) + plan_joint_path(mid, q_to, hz)
+    return path2, "wrist_first", zone_min_z(path2, kin)
+
+
+def load_hw_limits(kit_dir: Path, joint_names: list[str]) -> tuple[np.ndarray, np.ndarray] | None:
+    """arm_io_node joint limits (real encoder frame) with a 0.01 rad margin; None if joints.yaml is missing."""
+    p = Path(kit_dir) / "config/joints.yaml"
+    if not p.exists():
+        return None
+    lim = yaml.safe_load(p.read_text(encoding="utf-8"))["limit_rad"]
+    lo = np.array([float(lim[n][0]) for n in joint_names], dtype=np.float64) + 0.01
+    hi = np.array([float(lim[n][1]) for n in joint_names], dtype=np.float64) - 0.01
+    return lo, hi
 
 
 class NumpyPolicy:
@@ -82,6 +206,8 @@ class PolicyController:
         self.max_vel = np.array(self.ctrl["max_velocity_rad_s"], dtype=np.float64)
         # Real encoder reading = simulation angle + real_minus_sim_rad (Lab 410: gripper +0.15 rad)
         self.real_minus_sim = np.array(self.ctrl.get("real_minus_sim_rad", [0.0] * 6), dtype=np.float64)
+        self.base_real_minus_sim = self.real_minus_sim.copy()
+        self.board_alpha = 0.0
         if not (REAL_SAFE_ROLL_RAD[0] <= self.q_low[4] + self.real_minus_sim[4] and self.q_high[4] + self.real_minus_sim[4] <= REAL_SAFE_ROLL_RAD[1]):
             raise ValueError(f"control.yaml wrist_roll limits [{self.q_low[4]}, {self.q_high[4]}] leave the cable-safe range {REAL_SAFE_ROLL_RAD}")
         self.hz = float(self.ctrl["policy_hz"])
@@ -101,6 +227,16 @@ class PolicyController:
         self.joint_max_lead = float(self.ctrl["joint_max_lead_rad"])
         self.act_dim = 5 if self.action_mode == "ee_delta" else 6
         self.reset_state(np.array(self.ctrl["ready_rad"], dtype=np.float64))
+
+    def set_board_alignment(self, alpha: float) -> None:
+        """Virtual shoulder_pan offset: policy sees pan_real - alpha and a board rotated back by alpha."""
+        self.board_alpha = float(alpha)
+        self.real_minus_sim = self.base_real_minus_sim.copy()
+        self.real_minus_sim[0] += self.board_alpha
+
+    def to_virtual_xy(self, xy: np.ndarray) -> np.ndarray:
+        """Robot-frame XY (hand-eye calibration) -> board-aligned virtual frame used by the policy."""
+        return PAN_AXIS_XY + _rot2(self.board_alpha) @ (np.asarray(xy, dtype=np.float64)[:2] - PAN_AXIS_XY)
 
     def reset_state(self, q_init: np.ndarray) -> None:
         self.q_target = np.clip(np.asarray(q_init, dtype=np.float64).copy(), self.q_low, self.q_high)
@@ -171,9 +307,22 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
 
     hmap = HomographyMapper.load(args.homography)
     h_raw = json.loads(Path(args.homography).read_text(encoding="utf-8"))
+    alpha, resid, n_pts = estimate_board_alignment(h_raw)
+    if args.no_board_align:
+        alpha = 0.0
+        print("[CALIB] --no-board-align: 작업판 회전 보정을 끕니다.")
+    elif n_pts < 3:
+        print(f"[CALIB] 보정점이 {n_pts}개뿐이라 작업판 회전 보정을 하지 않습니다 (calibrate_arm_camera.py로 5점 보정 권장).")
+    elif abs(alpha) > MAX_BOARD_ALIGN_RAD:
+        raise ValueError(f"작업판 회전이 {np.degrees(-alpha):+.1f} deg로 너무 큽니다. 핸드아이 보정을 다시 하세요.")
+    else:
+        print(f"[CALIB] 작업판 회전 {np.degrees(-alpha):+.2f} deg (보정점 {n_pts}개) -> 가상 shoulder_pan 보정 {np.degrees(alpha):+.2f} deg, "
+              f"남는 이동 ({resid[0]*1000:+.1f}, {resid[1]*1000:+.1f}) mm")
+    ctrl.set_board_alignment(alpha)
     if "goal_center_robot_xy" in h_raw:
-        ctrl.goal_center[:2] = np.array(h_raw["goal_center_robot_xy"], dtype=np.float64)
-        print(f"[CALIB] Loaded robot-frame goal_center_xy = ({ctrl.goal_center[0]*1000:.1f}, {ctrl.goal_center[1]*1000:+.1f}) mm")
+        g_robot = np.array(h_raw["goal_center_robot_xy"], dtype=np.float64)
+        ctrl.goal_center[:2] = ctrl.to_virtual_xy(g_robot)
+        print(f"[CALIB] goal_center: robot ({g_robot[0]*1000:.1f}, {g_robot[1]*1000:+.1f}) mm -> policy ({ctrl.goal_center[0]*1000:.1f}, {ctrl.goal_center[1]*1000:+.1f}) mm (sim 390.0, +0.0)")
     else:
         print(f"[CALIB] Using default goal_center_xy = ({ctrl.goal_center[0]*1000:.1f}, {ctrl.goal_center[1]*1000:+.1f}) mm")
 
@@ -219,18 +368,30 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
     node.create_subscription(JointState, "/real/joint_states", _on_js, 10)
     pub = None if dry_run else node.create_publisher(JointState, "/joint_targets", 10)
 
-    def _publish(q_cmd: np.ndarray):
+    hw_lim = load_hw_limits(KIT, ctrl.joint_names)
+
+    def _send_real(q_real: np.ndarray):
         if pub is None:
             return
-        safe_q = np.clip(q_cmd, ctrl.q_low, ctrl.q_high) + ctrl.real_minus_sim
-        if not (REAL_SAFE_ROLL_RAD[0] <= safe_q[4] <= REAL_SAFE_ROLL_RAD[1]):
-            print(f"[SAFETY] wrist_roll {safe_q[4]:+.3f} rad outside cable-safe range {REAL_SAFE_ROLL_RAD}; command NOT sent")
+        if not (REAL_SAFE_ROLL_RAD[0] <= q_real[4] <= REAL_SAFE_ROLL_RAD[1]):
+            print(f"[SAFETY] wrist_roll {q_real[4]:+.3f} rad outside cable-safe range {REAL_SAFE_ROLL_RAD}; command NOT sent")
             return
         msg = JointState()
         msg.header.stamp = node.get_clock().now().to_msg()
         msg.name = ctrl.joint_names
-        msg.position = [float(v) for v in safe_q]
+        msg.position = [float(v) for v in q_real]
         pub.publish(msg)
+
+    def _publish(q_cmd: np.ndarray):
+        """정책 명령: 학습 관절 한계로 자른 뒤 실물 엔코더 기준으로 바꿔 보낸다."""
+        _send_real(np.clip(q_cmd, ctrl.q_low, ctrl.q_high) + ctrl.real_minus_sim)
+
+    def _publish_raw(q_sim: np.ndarray):
+        """펴기/복귀 경로: 학습 한계 밖(접힌 자세)도 허용하고 arm_io_node 관절 한계 안으로만 자른다."""
+        q_real = np.asarray(q_sim, dtype=np.float64) + ctrl.real_minus_sim
+        if hw_lim is not None:
+            q_real = np.clip(q_real, hw_lim[0], hw_lim[1])
+        _send_real(q_real)
 
     stop_flag = False
 
@@ -251,28 +412,24 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
               "토크 OFF 상태에서 손으로 손목을 양수 구간(약 +1.6 rad, 두 턱 수평)으로 돌려 놓고 다시 실행하세요.")
         cam.release(); node.destroy_node(); rclpy.shutdown(); return
 
-    if not dry_run:
-        ready_q = np.array(ctrl.ctrl["ready_rad"], dtype=np.float64)
-        q_cur = latest_q.copy()
-        print("[READY] Smoothly moving arm to open ready pose (~3s) ...")
-        for _ in range(70):
-            if stop_flag:
-                break
-            q_cur = np.clip(q_cur + np.clip(ready_q - q_cur, -ctrl.max_vel * 0.05, ctrl.max_vel * 0.05), ctrl.q_low, ctrl.q_high)
-            _publish(q_cur)
-            rclpy.spin_once(node, timeout_sec=0.05)
-            time.sleep(0.05)
-        if not args.auto_start and not stop_flag:
-            input("\n[확인] 큐브를 작업 영역에 놓고, 토크가 ON인지 확인한 뒤 Enter를 누르면 30초 RL 추론을 시작합니다 (중단: Ctrl+C) ...")
-    else:
-        print("\n[DRY-RUN] 토크 OFF 안전 점검 모드 (/joint_targets를 발행하지 않고 추론만 10초간 확인합니다) ...")
-
-    ctrl.reset_state(latest_q.copy())
-    last_valid_xy: np.ndarray | None = None
     dt = 1.0 / ctrl.hz
+    ready_q = np.array(ctrl.ctrl["ready_rad"], dtype=np.float64)
+    q_home = latest_q.copy()
+    folded = bool(q_home[1] < FOLDED_LIFT_RAD)
+    print(f"[HOME] 시작 자세(시뮬 기준) {np.round(q_home, 3)} -> {'접힌 자세' if folded else '접힌 자세가 아님'}")
+    if not folded:
+        print(f"  [주의] shoulder_lift={q_home[1]:+.2f} rad. 규정 시작 자세는 팔을 접은 상태입니다(shoulder_lift < {FOLDED_LIFT_RAD}).")
+    unfold_path, unfold_kind, unfold_zmin = plan_unfold(q_home, ready_q, ctrl.kin, ctrl.hz)
+    zmin_str = f"{unfold_zmin*1000:.0f} mm" if np.isfinite(unfold_zmin) else "구역 진입 없음"
+    print(f"[PLAN] 준비 자세까지 {unfold_kind} 경로 {len(unfold_path)*dt:.1f}s | 큐브 구역 위 집게 최저 높이 {zmin_str}")
+    if unfold_zmin < UNFOLD_ABORT_Z_M:
+        print("[ABORT] 펼치는 경로가 큐브 구역에서 너무 낮습니다. 토크 OFF 상태에서 팔을 완전히 접어 두고 다시 실행하세요.")
+        cam.release(); node.destroy_node(); rclpy.shutdown(); return
+
+    last_valid_xy: np.ndarray | None = None
     run_dur = min(args.duration, 10.0) if dry_run else args.duration
 
-    # Optional trial logger (video MP4 + CSV telemetry)
+    # Trial logger (video MP4 + CSV telemetry): 큐브 확인 -> 펼치기 -> RL -> 복귀 전체를 기록
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     log_dir = KIT / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -282,81 +439,187 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
     csv_file = csv_path.open("w", newline="", encoding="utf-8") if not args.no_record else None
     csv_writer = csv.writer(csv_file) if csv_file is not None else None
     if csv_writer is not None:
-        csv_writer.writerow(["t_s", "det_valid", "cube_x_mm", "cube_y_mm", "ee_x_mm", "ee_y_mm", "ee_z_mm",
+        csv_writer.writerow(["t_s", "phase", "det_valid", "det_area", "det_used", "cube_x_mm", "cube_y_mm",
+                             "ee_x_mm", "ee_y_mm", "ee_z_mm",
                              "q0", "q1", "q2", "q3", "q4", "q5", "cmd0", "cmd1", "cmd2", "cmd3", "cmd4", "cmd5", "loop_ms"])
     vid_writer = None
     if not args.no_record:
         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
         vid_writer = cv2.VideoWriter(str(mp4_path), fourcc, ctrl.hz, (640, 480))
-
-    print(f"[START] V4 48D RL loop ({'DRY-RUN' if dry_run else 'LIVE ROS2'} | 20 Hz | {run_dur:.1f}s | detector={args.detector}) ...")
     t_start = time.monotonic()
-    step_idx = 0
 
-    try:
-        while not stop_flag and (time.monotonic() - t_start) < run_dur:
+    def _log(phase: str, bgr, det, det_used: bool, q_cmd: np.ndarray, loop_ms: float) -> None:
+        nonlocal stop_flag
+        elapsed = time.monotonic() - t_start
+        q_now = latest_q if latest_q is not None else q_cmd
+        ee_xyz, _, _, _ = ctrl.kin.fk(q_now[:5])
+        det_valid = bool(det is not None and det.valid)
+        if csv_writer is not None:
+            cx = last_valid_xy[0] * 1000.0 if last_valid_xy is not None else float("nan")
+            cy = last_valid_xy[1] * 1000.0 if last_valid_xy is not None else float("nan")
+            csv_writer.writerow([
+                round(elapsed, 3), phase, int(det_valid), round(float(det.area_px), 1) if det is not None else 0.0, int(det_used),
+                round(cx, 2), round(cy, 2),
+                round(ee_xyz[0]*1000, 2), round(ee_xyz[1]*1000, 2), round(ee_xyz[2]*1000, 2),
+                *[round(float(v), 4) for v in q_now],
+                *[round(float(v), 4) for v in q_cmd],
+                round(loop_ms, 2),
+            ])
+        if bgr is not None and (vid_writer is not None or args.show):
+            vis = bgr.copy()
+            if det_valid:
+                cv2.circle(vis, (int(det.uv_px[0]), int(det.uv_px[1])), 7, (0, 255, 0) if det_used else (0, 0, 255), 2)
+            c_str = f"({last_valid_xy[0]*1000:.0f},{last_valid_xy[1]*1000:+.0f})mm" if last_valid_xy is not None else "NONE"
+            cv2.putText(vis, f"{'DRY-RUN' if dry_run else 'V4 LIVE'} | {phase} | t={elapsed:5.2f}s | cube={c_str}",
+                        (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 255, 255), 2)
+            cv2.putText(vis, f"ee=({ee_xyz[0]*1000:.0f},{ee_xyz[1]*1000:+.0f},{ee_xyz[2]*1000:.0f})mm jaw={q_now[5]:.2f} det={int(det_valid)}",
+                        (10, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (200, 255, 200), 1)
+            if vid_writer is not None:
+                vid_writer.write(vis)
+            if args.show:
+                cv2.imshow("V4 Jetson Live", vis)
+                if cv2.waitKey(1) & 0xFF == 27:
+                    stop_flag = True
+
+    def _grab():
+        ok, bgr = cam.read()
+        if not ok or bgr is None:
+            return None, None
+        return bgr, detector.detect(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+
+    def _observe(timeout_s: float):
+        """팔이 접힌 상태에서 큐브를 연속 OBSERVE_FRAMES 프레임 안정적으로 검출하면 (xy, 면적)을 확정한다."""
+        hist: list = []
+        t0 = time.monotonic()
+        while not stop_flag and time.monotonic() - t0 < timeout_s:
             t_loop = time.monotonic()
-            rclpy.spin_once(node, timeout_sec=0.005)
-            ok, bgr = cam.read()
-            det_valid = False
-            det_uv = None
-            if ok and bgr is not None:
-                rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-                det = detector.detect(rgb)
-                if det.valid:
-                    det_valid = True
-                    det_uv = det.uv_px
-                    if last_valid_xy is None or np.linalg.norm(det.xy_m - last_valid_xy) < 0.08:
-                        last_valid_xy = det.xy_m.copy()
-
-            q_cmd = latest_q.copy()
-            if last_valid_xy is not None and latest_q is not None:
-                q_cmd, _ = ctrl.step(latest_q, latest_qd, last_valid_xy, dt=dt)
-                _publish(q_cmd)
-
-            elapsed = time.monotonic() - t_start
-            loop_ms = (time.monotonic() - t_loop) * 1000.0
-            ee_xyz, _, _, _ = ctrl.kin.fk(latest_q[:5])
-
-            if step_idx % 10 == 0:
-                c_str = f"({last_valid_xy[0]*1000:5.1f},{last_valid_xy[1]*1000:+5.1f})mm" if last_valid_xy is not None else "WAITING"
-                print(
-                    f"  t={elapsed:5.2f}s | cube={c_str} | ee=({ee_xyz[0]*1000:5.1f},{ee_xyz[1]*1000:+5.1f},{ee_xyz[2]*1000:4.1f})mm | "
-                    f"jaw={latest_q[5]:.2f}->{q_cmd[5]:.2f} | roll={q_cmd[4]:+.2f} | {loop_ms:4.1f}ms",
-                    flush=True,
-                )
-
-            if csv_writer is not None:
-                cx = last_valid_xy[0] * 1000.0 if last_valid_xy is not None else float("nan")
-                cy = last_valid_xy[1] * 1000.0 if last_valid_xy is not None else float("nan")
-                csv_writer.writerow([
-                    round(elapsed, 3), int(det_valid), round(cx, 2), round(cy, 2),
-                    round(ee_xyz[0]*1000, 2), round(ee_xyz[1]*1000, 2), round(ee_xyz[2]*1000, 2),
-                    *[round(float(v), 4) for v in latest_q],
-                    *[round(float(v), 4) for v in q_cmd],
-                    round(loop_ms, 2),
-                ])
-
-            if bgr is not None and (vid_writer is not None or args.show):
-                vis = bgr.copy()
-                if det_uv is not None:
-                    cv2.circle(vis, (int(det_uv[0]), int(det_uv[1])), 7, (0, 255, 0), 2)
-                c_str = f"({last_valid_xy[0]*1000:.0f},{last_valid_xy[1]*1000:+.0f})mm" if last_valid_xy is not None else "NONE"
-                cv2.putText(vis, f"{'DRY-RUN' if dry_run else 'V4 LIVE'} | t={elapsed:5.2f}s/{run_dur:.0f}s | cube={c_str}",
-                            (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 255, 255), 2)
-                cv2.putText(vis, f"ee=({ee_xyz[0]*1000:.0f},{ee_xyz[1]*1000:+.0f},{ee_xyz[2]*1000:.0f})mm jaw={latest_q[5]:.2f} det={int(det_valid)}",
-                            (10, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (200, 255, 200), 1)
-                if vid_writer is not None:
-                    vid_writer.write(vis)
-                if args.show:
-                    cv2.imshow("V4 Jetson Live", vis)
-                    if cv2.waitKey(1) & 0xFF == 27:
-                        stop_flag = True
-
-            step_idx += 1
+            rclpy.spin_once(node, timeout_sec=0.002)
+            bgr, det = _grab()
+            if bgr is None:
+                continue
+            hist.append((ctrl.to_virtual_xy(det.xy_m), float(det.area_px)) if det.valid else None)
+            _log("observe", bgr, det, False, latest_q.copy(), (time.monotonic() - t_loop) * 1000.0)
+            recent = hist[-OBSERVE_FRAMES:]
+            if len(recent) == OBSERVE_FRAMES and all(r is not None for r in recent):
+                xy = np.array([r[0] for r in recent])
+                med = np.median(xy, axis=0)
+                if float(np.max(np.linalg.norm(xy - med, axis=1))) < OBSERVE_SPREAD_M:
+                    return med, float(np.median([r[1] for r in recent]))
             rem = dt - (time.monotonic() - t_loop)
             if rem > 0:
                 time.sleep(rem)
+        return None, None
+
+    def _run_path(path: list[np.ndarray], phase: str) -> bool:
+        for q in path:
+            if stop_flag:
+                return False
+            t_loop = time.monotonic()
+            _publish_raw(q)
+            rclpy.spin_once(node, timeout_sec=0.002)
+            bgr, det = _grab()
+            _log(phase, bgr, det, False, q, (time.monotonic() - t_loop) * 1000.0)
+            rem = dt - (time.monotonic() - t_loop)
+            if rem > 0:
+                time.sleep(rem)
+        t0 = time.monotonic()
+        while not stop_flag and time.monotonic() - t0 < 2.0:
+            rclpy.spin_once(node, timeout_sec=0.02)
+            if float(np.max(np.abs(latest_q[:5] - path[-1][:5]))) < SETTLE_TOL_RAD:
+                break
+        err = float(np.max(np.abs(latest_q[:5] - path[-1][:5])))
+        if err >= SETTLE_TOL_RAD:
+            print(f"  [주의] {phase}: 목표 자세와 최대 {err:.3f} rad 차이가 남은 채로 다음 단계로 넘어갑니다.")
+        return not stop_flag
+
+    try:
+        if dry_run:
+            print("\n[DRY-RUN] 토크 OFF 안전 점검 모드 (/joint_targets를 발행하지 않고 큐브 확인과 추론만 확인합니다) ...")
+        elif not args.auto_start:
+            input("\n[확인] 팔이 접힌 상태이고, 큐브를 작업 영역에 놓고, 토크가 ON이면 Enter "
+                  "(큐브 확인 -> 준비 자세로 펴기 -> RL 추론, 중단: Ctrl+C) ...")
+        t_start = time.monotonic()
+
+        # 1) 접힌 자세에서 큐브 위치 확정 (팔이 카메라를 가리지 않는 상태)
+        print("[OBSERVE] 팔을 접은 채로 큐브 위치를 확인합니다 ...")
+        cube_xy0, ref_area = _observe(OBSERVE_TIMEOUT_S)
+        if cube_xy0 is None:
+            if not stop_flag:
+                print(f"[ABORT] {OBSERVE_TIMEOUT_S:.0f}초 동안 큐브를 안정적으로 찾지 못했습니다. "
+                      "HSV 설정(test_camera_and_detector.py), 조명, 큐브 위치(작업 영역 안)를 확인하세요.")
+            return
+        last_valid_xy = cube_xy0.copy()
+        print(f"[OBSERVE] 큐브 ({cube_xy0[0]*1000:.1f}, {cube_xy0[1]*1000:+.1f}) mm, 면적 {ref_area:.0f} px 확정")
+
+        # 2) 준비 자세로 펴기
+        if dry_run:
+            print(f"[DRY-RUN] 펴기 동작은 생략합니다 (계획: {unfold_kind}, {len(unfold_path)*dt:.1f}s).")
+        else:
+            print(f"[UNFOLD] 준비 자세로 펴는 중 ({len(unfold_path)*dt:.1f}s) ...")
+            if not _run_path(unfold_path, "unfold"):
+                return
+
+        # 3) RL 추론
+        ctrl.reset_state(latest_q.copy())
+        print(f"[START] V4 48D RL loop ({'DRY-RUN' if dry_run else 'LIVE ROS2'} | 20 Hz | {run_dur:.1f}s | detector={args.detector}) ...")
+        t_policy = time.monotonic()
+        step_idx = 0
+        hold_steps = 0
+        release_steps = 0
+        was_holding = False
+        while not stop_flag and (time.monotonic() - t_policy) < run_dur:
+            t_loop = time.monotonic()
+            rclpy.spin_once(node, timeout_sec=0.005)
+            bgr, det = _grab()
+            det_used = False
+            if det is not None and det.valid:
+                xy_v = ctrl.to_virtual_xy(det.xy_m)
+                holding = latest_q[5] < JAW_HOLD_RAD
+                area_ok = holding or det.area_px >= AREA_GATE_RATIO * ref_area
+                if area_ok and np.linalg.norm(xy_v - last_valid_xy) < 0.08:
+                    last_valid_xy = xy_v.copy()
+                    det_used = True
+
+            q_cmd, _ = ctrl.step(latest_q, latest_qd, last_valid_xy, dt=dt)
+            _publish(q_cmd)
+            loop_ms = (time.monotonic() - t_loop) * 1000.0
+            if step_idx % 10 == 0:
+                ee_xyz, _, _, _ = ctrl.kin.fk(latest_q[:5])
+                print(
+                    f"  t={time.monotonic() - t_policy:5.2f}s | cube=({last_valid_xy[0]*1000:5.1f},{last_valid_xy[1]*1000:+5.1f})mm "
+                    f"det={int(det is not None and det.valid)}/{int(det_used)} | ee=({ee_xyz[0]*1000:5.1f},{ee_xyz[1]*1000:+5.1f},{ee_xyz[2]*1000:4.1f})mm | "
+                    f"jaw={latest_q[5]:.2f}->{q_cmd[5]:.2f} | roll={q_cmd[4]:+.2f} | {loop_ms:4.1f}ms",
+                    flush=True,
+                )
+            _log("policy", bgr, det, det_used, q_cmd, loop_ms)
+            step_idx += 1
+            # 시뮬 성공 판정과 같은 흐름: 집기(턱 닫힘) -> 목표 안에서 턱 열림이 SUCCESS_HOLD_S 동안 유지
+            hold_steps = hold_steps + 1 if latest_q[5] < JAW_HOLD_RAD else 0
+            was_holding = was_holding or hold_steps >= int(0.5 * ctrl.hz)
+            in_goal = bool(np.all(np.abs(last_valid_xy - ctrl.goal_center[:2]) <= ctrl.goal_half_width))
+            release_steps = release_steps + 1 if (was_holding and in_goal and latest_q[5] >= RELEASE_MIN_JAW_RAD) else 0
+            if not args.no_success_stop and release_steps >= int(SUCCESS_HOLD_S * ctrl.hz):
+                print(f"[SUCCESS] 큐브가 목표 안 ({last_valid_xy[0]*1000:.1f}, {last_valid_xy[1]*1000:+.1f}) mm에 놓였습니다 "
+                      f"(t={time.monotonic() - t_policy:.1f}s). 정책을 멈춥니다.")
+                break
+            rem = dt - (time.monotonic() - t_loop)
+            if rem > 0:
+                time.sleep(rem)
+
+        # 4) 접힌 자세로 복귀 (Ctrl+C로 멈춘 경우에는 움직이지 않음)
+        if not dry_run and not stop_flag and not args.no_return_home:
+            q_now = latest_q.copy()
+            ee_xyz, ee_app, _, _ = ctrl.kin.fk(q_now[:5])
+            pitch = float(np.arcsin(np.clip(-ee_app[2], -1.0, 1.0)))
+            up = ee_xyz.copy()
+            up[2] = max(float(ee_xyz[2]), 0.12)
+            q_up5, _ = ctrl.kin.solve_ik(up, pitch, q_now[:5], max_iters=60)
+            q_up = np.r_[np.clip(q_up5, ctrl.q_low[:5], ctrl.q_high[:5]), GRIP_HIGH_RAD]
+            back = plan_joint_path(q_now, q_up, ctrl.hz) + plan_joint_path(q_up, ready_q, ctrl.hz)
+            home_path, home_kind, _ = plan_unfold(q_home, ready_q, ctrl.kin, ctrl.hz)
+            back += [ready_q.copy()] + list(reversed(home_path[:-1])) + [q_home.copy()]
+            print(f"[RETURN] 집게를 들어 올린 뒤 접힌 시작 자세로 돌아갑니다 ({len(back)*dt:.1f}s, 중단: Ctrl+C) ...")
+            _run_path(back, "return")
     finally:
         cam.release()
         if vid_writer is not None:
@@ -388,9 +651,12 @@ def main() -> None:
     p.add_argument("--camera", default="csi", help="'csi' (Lab 410 default), '0' (USB), or '/top_cam' (ROS2)")
     p.add_argument("--flip-method", type=int, default=2, help="CSI nvvidconv flip-method (Lab 410 top camera needs 2 = 180 deg)")
     p.add_argument("--duration", type=float, default=30.0)
-    p.add_argument("--auto-start", action="store_true", help="Skip Enter confirmation after moving to ready pose")
+    p.add_argument("--auto-start", action="store_true", help="Skip the Enter confirmation (folded start -> observe cube -> unfold -> RL)")
+    p.add_argument("--no-success-stop", action="store_true", help="Keep running the policy for the full --duration even after a detected success")
+    p.add_argument("--no-return-home", action="store_true", help="Stay where the policy ended instead of returning to the folded start pose")
     p.add_argument("--show", action="store_true", help="Show live OpenCV window during run")
     p.add_argument("--no-record", action="store_true", help="Disable automatic MP4 & CSV logging in logs/")
+    p.add_argument("--no-board-align", action="store_true", help="Disable the board-yaw virtual shoulder_pan alignment")
     args = p.parse_args()
 
     ctrl = PolicyController(args.bundle)

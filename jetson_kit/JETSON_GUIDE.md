@@ -1,7 +1,7 @@
 # Lab 410 Jetson 실물 로봇팔 실행 가이드 (V4 — 48D Pure NumPy RL)
 
 > **이 문서만 위에서 아래로 명령어를 복사·붙여넣기하면**
-> 키트 받기 → 환경 점검 → 서보 영점 확인 → 카메라/검출기 확인 → 60초 5점 보정 → 토크 OFF 드라이런 → 실물 로봇팔 구동 → 실행 영상/CSV 확인까지 한 번에 완료할 수 있습니다.
+> 압축 해제 → 환경 점검 → 서보 영점 확인 → 카메라/검출기 확인 → 60초 5점 보정 → 토크 OFF 드라이런 → 실물 로봇팔 구동 → 실행 영상/CSV 확인까지 한 번에 완료할 수 있습니다.
 >
 > - **학습된 정책**: V4 100% 순수 Scratch 비대칭 SAC (48D 실기 센서 Actor만 포함, `PyTorch / MuJoCo / SB3` 없이 NumPy만으로 `~0.5 ms/step` 실행)
 > - **하드웨어 안전**: 차분한 서보 속도 (`[0.20, 0.20, 0.20, 0.28, 0.35, 0.48] rad/s`, 공식 `week10` 한계의 57~80%) + `wrist_roll ∈ [+1.04, +2.19]` 3중 클램프 (Lab 410 실측: 음수 roll은 손목 카메라 선을 감으므로 금지, `joints.yaml`도 `[0.05, 2.90]` 밖 명령을 거부) + `colcon build` 불필요 독립 서보 노드 내장!
@@ -16,8 +16,9 @@
 | 그리퍼 각도 | 실물 읽음값 = 시뮬 각도 + `0.15 rad` (완전히 닫으면 `-0.0245`, 큐브를 물면 `~0.30`) | `control.yaml`의 `real_minus_sim_rad`로 `jetson_runner.py`가 읽을 때 빼고 보낼 때 더함 |
 | 탑 카메라 방향 | 180° 뒤집어야 도면과 일치 | 모든 스크립트의 `--flip-method` 기본값을 `2`로 변경 |
 | 파란 큐브 색 | H 93~119, S 90 이상, V 45~215 | `config/hsv_default.yaml`을 `(93, 90, 45)~(119, 255, 255)`로 변경 |
-| 작업판과 로봇 베이스 | 작업판이 로봇 기준 약 -4° 돌아가 있고, 목표 중심이 로봇 좌표 `(396, -28) mm` | 학습할 때 작업판 회전 `-6°~+1.5°`, 이동 `x -3~+15 mm`, `y -6~+8 mm`를 무작위로 줌. 실물에서는 반드시 핸드아이 보정 파일의 `goal_center_robot_xy`를 사용 |
+| 작업판과 로봇 베이스 | 작업판이 로봇 기준 약 -3.3~-4° 돌아가 있고, 목표 중심이 로봇 좌표 `(396, -28) mm` | `jetson_runner.py`가 핸드아이 보정점으로 작업판 회전각을 계산해, 그만큼 `shoulder_pan`을 가상으로 보정하고 큐브·목표 좌표를 같은 각도로 돌립니다(실행할 때 `[CALIB] 작업판 회전 ...` 줄 출력). 보정 뒤 남는 오차(Lab 410 기준 목표 약 `(+7, -7) mm`)는 학습할 때 회전 `±2°`, 이동 `x -6~+14 mm`, `y -12~+8 mm`로 무작위로 줌. 끄려면 `--no-board-align` |
 | 서보 응답 | 지연 약 0.2 s, 방향에 따라 바뀌는 오차 ±0.01 rad, 어깨·팔꿈치 처짐 최대 0.03·0.055 rad | 학습할 때 지연 0.06~0.28 s, 유격 0~0.01 rad, 처짐을 무작위로 줌 |
+| 시작 자세 | 팔을 접은 상태(사진의 접힘 자세)에서 시작해야 함. 팔을 뻗은 자세에서는 팔과 손목 카메라가 큐브를 가림 | `jetson_runner.py`가 접힌 자세에서 큐브 위치를 먼저 확정(8프레임 연속 검출)한 뒤 약 4~5초 동안 준비 자세로 펴고 RL을 시작합니다. 펴는 경로는 큐브 구역 위에서 집게가 50 mm 이상 떠 있도록 미리 검사합니다. 집게가 열린 동안에는 팔에 일부 가려 면적이 줄어든 검출로 큐브 위치를 바꾸지 않습니다. 큐브를 목표 안에 놓은 상태가 1초 유지되면 정책을 멈추고 집게를 들어 올린 뒤 접힌 자세로 돌아옵니다(`--no-success-stop`, `--no-return-home`으로 끌 수 있음) |
 
 `config/homography_lab410_20261208.json`은 2026-12-08에 측정한 큐브-터치 보정(`touch_h.json`) 사본입니다. 검사 당일에는 Step 4 보정을 다시 하는 것이 원칙입니다. 시간이 없을 때만 `cp config/homography_lab410_20261208.json homography.json`으로 대신 쓰고, 드라이런에서 큐브 좌표가 맞는지 먼저 확인하세요.
 
@@ -34,25 +35,15 @@
 
 ---
 
-## Step 0. GitHub에서 키트 받기 (Jetson 터미널)
+## Step 0. 키트 복사 및 압축 해제 (Jetson 터미널)
 
-저장소가 비공개라서 clone할 때 GitHub 아이디와 토큰을 입력해야 합니다. 토큰은 GitHub의 Settings → Developer settings → Personal access tokens → Fine-grained tokens에서 만들고, 저장소는 `team14-embedded-rl`만, 권한은 `Contents: Read-only`만 줍니다. 비밀번호를 묻는 칸에 토큰을 붙여 넣습니다.
-
-실습실 Jetson은 여러 조가 같이 쓰므로, 토큰이 디스크에 저장되지 않도록 `credential.helper`를 비우고 실행합니다.
+USB 또는 `scp`로 `emb_tp_v4_pos_preview.zip`을 Jetson 홈 폴더(`~`)로 옮긴 뒤 아래 명령을 실행하세요.
 
 ```bash
 cd ~
-git -c credential.helper= clone -b donghun https://github.com/Jeonsubb/team14-embedded-rl.git
-cd ~/team14-embedded-rl/jetson_kit
+unzip -o emb_tp_v4_pos_preview.zip
+cd ~/emb_tp_v4_pos_preview
 ls -la
-```
-
-이미 clone한 적이 있으면 최신 커밋만 받습니다.
-
-```bash
-cd ~/team14-embedded-rl
-git -c credential.helper= pull
-cd jetson_kit
 ```
 
 **정상 출력 확인**: `JETSON_GUIDE.md`, `arm_io_node.py`, `jetson_runner.py`, `calibrate_arm_camera.py`, `config/`, `models/`가 보이면 성공입니다.
@@ -65,13 +56,13 @@ cd jetson_kit
 
 - **방법 A — OpenCV 색상 검출 사용 (권장 · 추가 설치 0개 · 가장 빠르고 확실함)**:
   ```bash
-  cd ~/team14-embedded-rl/jetson_kit
+  cd ~/emb_tp_v4_pos_preview
   source ~/ros2_base/install/setup.bash
   export PYTHONDONTWRITEBYTECODE=1
   ```
 - **방법 B — YOLO 또는 Hybrid 검출 사용** (실습실 `week7/week9`에서 만든 `~/week7/.venv`가 있을 때):
   ```bash
-  cd ~/team14-embedded-rl/jetson_kit
+  cd ~/emb_tp_v4_pos_preview
   source ~/ros2_base/install/setup.bash
   source ~/week7/.venv/bin/activate
   export PYTHONDONTWRITEBYTECODE=1
@@ -106,7 +97,7 @@ python3 check_jetson_env.py
 
 ### 터미널 1 — 서보 드라이버 노드 실행 (항상 켜 둠)
 ```bash
-cd ~/team14-embedded-rl/jetson_kit
+cd ~/emb_tp_v4_pos_preview
 source ~/ros2_base/install/setup.bash
 python3 arm_io_node.py --joints config/joints.yaml
 ```
@@ -117,7 +108,7 @@ python3 arm_io_node.py --joints config/joints.yaml
 ### 터미널 2 — 토크 OFF 상태에서 관절 영점·방향 확인
 새 터미널을 열고 아래를 실행합니다.
 ```bash
-cd ~/team14-embedded-rl/jetson_kit
+cd ~/emb_tp_v4_pos_preview
 source ~/ros2_base/install/setup.bash
 python3 check_zero_pose.py
 ```
@@ -138,7 +129,7 @@ python3 check_zero_pose.py
 
 ### 3-1. OpenCV 색상 검출 확인 + 10초 HSV 슬라이더 튜닝 (가장 추천!)
 ```bash
-cd ~/team14-embedded-rl/jetson_kit
+cd ~/emb_tp_v4_pos_preview
 source ~/ros2_base/install/setup.bash
 python3 test_camera_and_detector.py --camera csi --detector opencv --tune-hsv --save-hsv config/hsv_active.yaml
 ```
@@ -174,7 +165,7 @@ python3 test_camera_and_detector.py --camera csi --detector hybrid --yolo-class 
 
 터미널 2에서 아래를 실행합니다 (실행 시 자동으로 토크 OFF를 확인합니다):
 ```bash
-cd ~/team14-embedded-rl/jetson_kit
+cd ~/emb_tp_v4_pos_preview
 source ~/ros2_base/install/setup.bash
 python3 calibrate_arm_camera.py --camera csi --detector opencv --hsv-config config/hsv_active.yaml --out homography.json
 ```
@@ -217,18 +208,21 @@ python3 test_camera_and_detector.py --camera csi --detector opencv --hsv-config 
 로봇 토크를 켜기 전에, 실제 카메라 + ROS 2 + V4 48D 추론 루프가 **명령을 로봇에 보내지 않고** 정상 작동하는지 10초만 확인합니다.
 
 ```bash
-cd ~/team14-embedded-rl/jetson_kit
+cd ~/emb_tp_v4_pos_preview
 source ~/ros2_base/install/setup.bash
 python3 jetson_runner.py --dry-run --camera csi --detector opencv --hsv-config config/hsv_active.yaml --homography homography.json
 ```
 
-**정상 출력 확인**:
+**정상 출력 확인** (팔은 접힌 자세 그대로 둡니다):
 ```text
-[CALIB] Loaded robot-frame goal_center_xy = (390.x, +0.x) mm
+[CALIB] 작업판 회전 -3.99 deg (보정점 6개) -> 가상 shoulder_pan 보정 +3.99 deg, ...
+[HOME] 시작 자세(시뮬 기준) [ 0.  -1.7  1.5  1.3  1.62  0.05] -> 접힌 자세
+[PLAN] 준비 자세까지 straight 경로 4.7s | 큐브 구역 위 집게 최저 높이 63 mm
 [DRY-RUN] 토크 OFF 안전 점검 모드 ...
-  t= 0.50s | cube=(302.1, +12.4)mm | ee=(295.0,  -0.5, 80.1)mm | jaw=0.65->0.65 | roll=+1.62 |  4.2ms
+[OBSERVE] 큐브 (302.1, +12.4) mm, 면적 250 px 확정
 ```
-- `cube` 좌표가 실제 큐브 위치와 일치하고, `roll`이 `+1.62` 부근이며, 루프 시간이 `50 ms` 미만(20 Hz 유지)이면 **실기 구동 준비 100% 완료**입니다!
+- `[HOME]`이 `접힌 자세`이고, `[OBSERVE]` 큐브 좌표가 실제 큐브 위치와 맞으면 됩니다. 드라이런은 팔을 움직이지 않으므로 이후 추론 줄의 `ee` 값은 접힌 자세 기준이라 의미가 없습니다.
+- `[ABORT] ... 큐브를 안정적으로 찾지 못했습니다`가 나오면 HSV(Step 3)와 조명, 큐브가 작업 영역(`X 270~330`, `Y -60~+60 mm`) 안에 있는지 확인하세요.
 
 ---
 
@@ -239,7 +233,7 @@ python3 jetson_runner.py --dry-run --camera csi --detector opencv --hsv-config c
 ```bash
 ros2 service call /robot/set_torque std_srvs/srv/SetBool "{data: true}"
 ```
-`success=True`가 출력되며 현재 자세 그대로 힘이 들어갑니다.
+`success=True`가 출력되며 현재 자세 그대로 힘이 들어갑니다. **토크를 켜기 전에 팔을 접은 시작 자세로 두세요.** `jetson_runner.py`는 토크가 켜진 그 자세를 시작 자세로 기억하고, 시험이 끝나면 그 자세로 돌아옵니다.
 
 ### 6-2. V4 RL 정책 실행 (원하는 검출기 1개 선택해 복붙!)
 
@@ -257,10 +251,13 @@ ros2 service call /robot/set_torque std_srvs/srv/SetBool "{data: true}"
   ```
 
 ### 6-3. 실행 순서
-1. 명령을 실행하면 로봇팔이 약 3초에 걸쳐 **열린 `ready` 준비 자세**로 부드럽게 이동한 뒤 잠시 대기합니다.
-2. 큐브가 작업 영역(`X: 270~330 mm, Y: -60~+60 mm`) 안에 놓여 있는지 확인하고 **Enter 키**를 누르세요!
-3. **30.0초 RL 추론이 시작**됩니다 (시뮬레이션 기준 약 `8~12초` 만에 차분하게 접근 → 정지 포위 → 수직 리프트 → 목표 중앙 안착 → 완전 릴리즈 → 2초 유지 완료).
-4. 큐브가 목표에 안착해 2초 이상 유지가 끝나면 `Ctrl + C`로 종료하거나 30초 자동 종료를 기다립니다.
+1. 팔이 접힌 자세이고 토크가 켜져 있는지, 큐브가 작업 영역(`X: 270~330 mm, Y: -60~+60 mm`) 안에 있는지 확인하고 **Enter 키**를 누르세요. (`--auto-start`를 붙이면 바로 시작)
+2. `[OBSERVE]`: 팔을 접은 채로 큐브 위치를 확정합니다 (보통 0.5초 이내).
+3. `[UNFOLD]`: 약 4~5초 동안 준비 자세로 팔을 폅니다.
+4. `[START]`: RL 추론이 시작됩니다 (시뮬 기준 약 `8~10초`: 접근 → 집기 → 들어 올리기 → 목표 안착 → 놓기).
+5. `[SUCCESS]`: 큐브를 목표 안에 놓고 1초가 지나면 정책을 멈춥니다. 성공하지 못하면 `--duration`(기본 30초)까지 계속합니다.
+6. `[RETURN]`: 집게를 12 cm 높이로 들어 올린 뒤 처음의 접힌 자세로 돌아옵니다. 다음 시도는 큐브만 다시 놓고 같은 명령을 실행하면 됩니다.
+7. 이상하게 움직이면 즉시 `Ctrl + C`를 누르세요. Ctrl + C로 멈추면 복귀 동작도 하지 않고 그 자리에 멈춥니다.
 
 ### 6-4. 시험 종료 후 안전한 토크 OFF
 모든 시도가 끝나면 손으로 로봇팔이 툭 떨어지지 않게 살짝 받쳐준 뒤 토크를 끕니다:
@@ -276,10 +273,10 @@ ros2 service call /robot/set_torque std_srvs/srv/SetBool "{data: false}"
 매 실행마다 `logs/` 폴더에 **실시간 주석 영상(`.mp4`)**과 **20 Hz 텔레메트리 로그(`.csv`)**가 자동 저장됩니다!
 
 ```bash
-ls -lh ~/team14-embedded-rl/jetson_kit/logs/
+ls -lh ~/emb_tp_v4_pos_preview/logs/
 ```
 - `logs/trial_YYYYMMDD_HHMMSS.mp4`: 상단 카메라 실시간 영상 + `t`, 검출된 `cube_xy`, `ee_xyz`, `jaw` 오버레이 (보고서·발표 증빙용!)
-- `logs/trial_YYYYMMDD_HHMMSS.csv`: 매 스텝 시간, 검출 성공 여부, `cube_xy`, `ee_xyz`, 실제 관절각 `q0~q5`, 명령 관절각 `cmd0~cmd5`, 루프 지연 시간(`ms`)
+- `logs/trial_YYYYMMDD_HHMMSS.csv`: 매 스텝 시간, 단계(`observe`/`unfold`/`policy`/`return`), 검출 성공 여부와 면적, 위치 갱신에 쓴 검출인지(`det_used`), `cube_xy`, `ee_xyz`, 실제 관절각 `q0~q5`, 명령 관절각 `cmd0~cmd5`, 루프 지연 시간(`ms`)
 
 영상 바로 재생 (Jetson 모니터):
 ```bash
