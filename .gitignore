@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv*/
+
+# Training outputs and large artifacts (share via drive, not git)
+runs/
+results/
+*.zip
+*.pt
+*.npz
+*.mp4
+tensorboard/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
