@@ -17,3 +17,8 @@ tensorboard/
 .DS_Store
 .idea/
 .vscode/
+
+# Exception: the Jetson deploy kit is cloned straight onto the Jetson,
+# so its policy and vision weights are tracked.
+!jetson_kit/models/*.npz
+!jetson_kit/models/*.pt
