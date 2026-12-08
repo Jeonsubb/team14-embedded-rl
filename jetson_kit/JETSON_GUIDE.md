@@ -1,7 +1,7 @@
 # Lab 410 Jetson 실물 로봇팔 실행 가이드 (V4 — 48D Pure NumPy RL)
 
 > **이 문서만 위에서 아래로 명령어를 복사·붙여넣기하면**
-> 키트 받기 → 환경 점검 → 서보 영점 확인 → 카메라/검출기 확인 → 60초 5점 보정 → 토크 OFF 드라이런 → 실물 로봇팔 구동 → 실행 영상/CSV 확인까지 한 번에 완료할 수 있습니다.
+> 압축 해제 → 환경 점검 → 서보 영점 확인 → 카메라/검출기 확인 → 60초 5점 보정 → 토크 OFF 드라이런 → 실물 로봇팔 구동 → 실행 영상/CSV 확인까지 한 번에 완료할 수 있습니다.
 >
 > - **학습된 정책**: V4 100% 순수 Scratch 비대칭 SAC (48D 실기 센서 Actor만 포함, `PyTorch / MuJoCo / SB3` 없이 NumPy만으로 `~0.5 ms/step` 실행)
 > - **하드웨어 안전**: 차분한 서보 속도 (`[0.20, 0.20, 0.20, 0.28, 0.35, 0.48] rad/s`, 공식 `week10` 한계의 57~80%) + `wrist_roll ∈ [+1.04, +2.19]` 3중 클램프 (Lab 410 실측: 음수 roll은 손목 카메라 선을 감으므로 금지, `joints.yaml`도 `[0.05, 2.90]` 밖 명령을 거부) + `colcon build` 불필요 독립 서보 노드 내장!
@@ -36,21 +36,15 @@
 
 ---
 
-## Step 0. GitHub에서 키트 받기 (Jetson 터미널)
+## Step 0. 키트 복사 및 압축 해제 (Jetson 터미널)
+
+USB 또는 `scp`로 `emb_tp_v4_pos_preview.zip`을 Jetson 홈 폴더(`~`)로 옮긴 뒤 아래 명령을 실행하세요.
 
 ```bash
 cd ~
-git clone -b donghun https://github.com/Jeonsubb/team14-embedded-rl.git
-cd ~/team14-embedded-rl/jetson_kit
+unzip -o emb_tp_v4_pos_preview.zip
+cd ~/emb_tp_v4_pos_preview
 ls -la
-```
-
-이미 clone한 적이 있으면 최신 커밋만 받습니다.
-
-```bash
-cd ~/team14-embedded-rl
-git pull
-cd jetson_kit
 ```
 
 **정상 출력 확인**: `JETSON_GUIDE.md`, `arm_io_node.py`, `jetson_runner.py`, `calibrate_arm_camera.py`, `config/`, `models/`가 보이면 성공입니다.
@@ -63,13 +57,13 @@ cd jetson_kit
 
 - **방법 A — OpenCV 색상 검출 사용 (권장 · 추가 설치 0개 · 가장 빠르고 확실함)**:
   ```bash
-  cd ~/team14-embedded-rl/jetson_kit
+  cd ~/emb_tp_v4_pos_preview
   source ~/ros2_base/install/setup.bash
   export PYTHONDONTWRITEBYTECODE=1
   ```
 - **방법 B — YOLO 또는 Hybrid 검출 사용** (실습실 `week7/week9`에서 만든 `~/week7/.venv`가 있을 때):
   ```bash
-  cd ~/team14-embedded-rl/jetson_kit
+  cd ~/emb_tp_v4_pos_preview
   source ~/ros2_base/install/setup.bash
   source ~/week7/.venv/bin/activate
   export PYTHONDONTWRITEBYTECODE=1
@@ -104,7 +98,7 @@ python3 check_jetson_env.py
 
 ### 터미널 1 — 서보 드라이버 노드 실행 (항상 켜 둠)
 ```bash
-cd ~/team14-embedded-rl/jetson_kit
+cd ~/emb_tp_v4_pos_preview
 source ~/ros2_base/install/setup.bash
 python3 arm_io_node.py --joints config/joints.yaml
 ```
@@ -115,7 +109,7 @@ python3 arm_io_node.py --joints config/joints.yaml
 ### 터미널 2 — 토크 OFF 상태에서 관절 영점·방향 확인
 새 터미널을 열고 아래를 실행합니다.
 ```bash
-cd ~/team14-embedded-rl/jetson_kit
+cd ~/emb_tp_v4_pos_preview
 source ~/ros2_base/install/setup.bash
 python3 check_zero_pose.py
 ```
@@ -136,7 +130,7 @@ python3 check_zero_pose.py
 
 ### 3-1. OpenCV 색상 검출 확인 + 10초 HSV 슬라이더 튜닝 (가장 추천!)
 ```bash
-cd ~/team14-embedded-rl/jetson_kit
+cd ~/emb_tp_v4_pos_preview
 source ~/ros2_base/install/setup.bash
 python3 test_camera_and_detector.py --camera csi --detector opencv --tune-hsv --save-hsv config/hsv_active.yaml
 ```
@@ -172,7 +166,7 @@ python3 test_camera_and_detector.py --camera csi --detector hybrid --yolo-class 
 
 터미널 2에서 아래를 실행합니다 (실행 시 자동으로 토크 OFF를 확인합니다):
 ```bash
-cd ~/team14-embedded-rl/jetson_kit
+cd ~/emb_tp_v4_pos_preview
 source ~/ros2_base/install/setup.bash
 python3 calibrate_arm_camera.py --camera csi --detector opencv --hsv-config config/hsv_active.yaml --out homography.json
 ```
@@ -207,6 +201,7 @@ Saved homography.json
 python3 test_camera_and_detector.py --camera csi --detector opencv --hsv-config config/hsv_active.yaml --homography homography.json
 ```
 - 큐브를 빨간 점에 놓았을 때 `xy ≈ (270, 0) mm`, 목표 정중앙에 놓았을 때 `xy ≈ (390, 0) mm` (±3 mm 이내)로 찍히면 **캘리브레이션 완벽 완료!** (`q`로 종료)
+- 화면의 **분홍 사각형(`GOAL`)**이 목표 영역(한 변 50 mm)입니다. 빨간 점에서 위로 2칸 자리에 그려지면 정상입니다. 큐브를 이 사각형 안에 놓으면 성공입니다.
 
 ---
 
@@ -215,7 +210,7 @@ python3 test_camera_and_detector.py --camera csi --detector opencv --hsv-config 
 로봇 토크를 켜기 전에, 실제 카메라 + ROS 2 + V4 48D 추론 루프가 **명령을 로봇에 보내지 않고** 정상 작동하는지 10초만 확인합니다.
 
 ```bash
-cd ~/team14-embedded-rl/jetson_kit
+cd ~/emb_tp_v4_pos_preview
 source ~/ros2_base/install/setup.bash
 python3 jetson_runner.py --dry-run --camera csi --detector opencv --hsv-config config/hsv_active.yaml --homography homography.json
 ```
@@ -225,6 +220,7 @@ python3 jetson_runner.py --dry-run --camera csi --detector opencv --hsv-config c
 [CALIB] 작업판 회전 -3.99 deg (보정점 6개) -> 가상 shoulder_pan 보정 +3.99 deg, ...
 [HOME] 시작 자세(시뮬 기준) [ 0.  -1.7  1.5  1.3  1.62  0.05] -> 접힌 자세
 [PLAN] 준비 자세까지 straight 경로 4.7s | 큐브 구역 위 집게 최저 높이 63 mm
+[GOAL] 목표 영역: 화면 중심 (351, 141) px, 한 변 50 mm (영상·--show 화면에 분홍 사각형으로 표시)
 [DRY-RUN] 토크 OFF 안전 점검 모드 ...
 [OBSERVE] 큐브 (302.1, +12.4) mm, 면적 250 px 확정
 ```
@@ -262,6 +258,8 @@ ros2 service call /robot/set_torque std_srvs/srv/SetBool "{data: true}"
 2. `[OBSERVE]`: 팔을 접은 채로 큐브 위치를 확정합니다 (보통 0.5초 이내).
 3. `[UNFOLD]`: 약 4~5초 동안 준비 자세로 팔을 폅니다.
 4. `[START]`: RL 추론이 시작됩니다 (시뮬 기준 약 `8~10초`: 접근 → 집기 → 들어 올리기 → 목표 안착 → 놓기).
+   - `[HOLD] 큐브를 쥐었습니다`: 옮기는 동안 손목이 큐브를 가려도, 놓을 때까지 큐브 위치를 집게 FK로 추적합니다 (영상에 하늘색 원, 화면 글자 `HOLD(FK)`).
+   - `[HOLD] 해제 (턱이 열림 = 놓음)`이 목표 사각형 안에서 나오면 정상입니다. `턱이 끝까지 닫힘 = 큐브가 빠짐`이 나오면 옮기는 도중 큐브가 빠진 것이므로 영상을 확인하세요.
 5. `[SUCCESS]`: 큐브를 목표 안에 놓고 1초가 지나면 정책을 멈춥니다. 성공하지 못하면 `--duration`(기본 30초)까지 계속합니다.
 6. `[RETURN]`: 집게를 12 cm 높이로 들어 올린 뒤 처음의 접힌 자세로 돌아옵니다. 다음 시도는 큐브만 다시 놓고 같은 명령을 실행하면 됩니다.
 7. 이상하게 움직이면 즉시 `Ctrl + C`를 누르세요. Ctrl + C로 멈추면 복귀 동작도 하지 않고 그 자리에 멈춥니다.
@@ -280,10 +278,10 @@ ros2 service call /robot/set_torque std_srvs/srv/SetBool "{data: false}"
 매 실행마다 `logs/` 폴더에 **실시간 주석 영상(`.mp4`)**과 **20 Hz 텔레메트리 로그(`.csv`)**가 자동 저장됩니다!
 
 ```bash
-ls -lh ~/team14-embedded-rl/jetson_kit/logs/
+ls -lh ~/emb_tp_v4_pos_preview/logs/
 ```
-- `logs/trial_YYYYMMDD_HHMMSS.mp4`: 상단 카메라 실시간 영상 + `t`, 검출된 `cube_xy`, `ee_xyz`, `jaw` 오버레이 (보고서·발표 증빙용!)
-- `logs/trial_YYYYMMDD_HHMMSS.csv`: 매 스텝 시간, 단계(`observe`/`unfold`/`policy`/`return`), 검출 성공 여부와 면적, 위치 갱신에 쓴 검출인지(`det_used`), `cube_xy`, `ee_xyz`, 실제 관절각 `q0~q5`, 명령 관절각 `cmd0~cmd5`, 루프 지연 시간(`ms`)
+- `logs/trial_YYYYMMDD_HHMMSS.mp4`: 상단 카메라 실시간 영상 + `t`, 검출된 `cube_xy`, `ee_xyz`, `jaw` 오버레이, 목표 영역(분홍 `GOAL` 사각형), 쥔 큐브의 FK 위치(하늘색 원) (보고서·발표 증빙용!)
+- `logs/trial_YYYYMMDD_HHMMSS.csv`: 매 스텝 시간, 단계(`observe`/`unfold`/`policy`/`return`), 검출 성공 여부와 면적, 위치 갱신에 쓴 검출인지(`det_used`), `cube_xy`, `ee_xyz`, 실제 관절각 `q0~q5`, 명령 관절각 `cmd0~cmd5`, 루프 지연 시간(`ms`), 큐브를 쥔 상태로 판단했는지(`hold`)
 
 영상 바로 재생 (Jetson 모니터):
 ```bash

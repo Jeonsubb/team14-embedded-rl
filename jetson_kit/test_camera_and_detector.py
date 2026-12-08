@@ -19,6 +19,32 @@ from camera_io import TopCameraSource, load_hsv_config, save_hsv_config
 from vision import HomographyMapper, OpenCVCubeDetector, YoloHybridCubeDetector
 
 KIT = Path(__file__).resolve().parent
+GOAL_HALF_M = 0.025  # 시뮬 목표 영역 반폭 (models/manifest.json goal_half_width_m)
+
+
+def goal_polygon_px(h_path: Path):
+    """homography.json의 goal_center_robot_xy로 목표 영역(50 mm 정사각형)의 화면 꼭짓점과 중심 픽셀을 계산한다.
+    jetson_runner와 같은 작업판 회전 보정(정책 좌표 기준 정사각형)을 쓴다."""
+    import json
+    h = json.loads(Path(h_path).read_text(encoding="utf-8"))
+    if "goal_center_robot_xy" not in h:
+        return None, None
+    g = np.array(h["goal_center_robot_xy"], dtype=np.float64)
+    try:
+        from jetson_runner import PAN_AXIS_XY, _rot2, estimate_board_alignment
+        alpha, _, n_pts = estimate_board_alignment(h)
+        alpha = alpha if n_pts >= 3 else 0.0
+    except Exception:
+        PAN_AXIS_XY, alpha = np.zeros(2), 0.0
+        _rot2 = lambda a: np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    to_v = lambda xy: PAN_AXIS_XY + _rot2(alpha) @ (xy - PAN_AXIS_XY)
+    from_v = lambda xy: PAN_AXIS_XY + _rot2(-alpha) @ (xy - PAN_AXIS_XY)
+    H_inv = np.linalg.inv(np.array(h["H"], dtype=np.float64))
+    def px(xy):
+        q = H_inv @ np.array([xy[0], xy[1], 1.0]); return q[:2] / q[2]
+    gc = to_v(g)
+    corners = [gc + GOAL_HALF_M * np.array([sx, sy]) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    return np.array([px(from_v(c)) for c in corners]).round().astype(np.int32), px(g)
 
 
 def main() -> None:
@@ -44,6 +70,9 @@ def main() -> None:
     cam = TopCameraSource(args.camera, width=640, height=480, flip_method=args.flip_method, ros_node=ros_node)
     has_h = args.homography is not None and args.homography.exists()
     hmap = HomographyMapper.load(args.homography) if has_h else HomographyMapper(np.eye(3))
+    goal_px, goal_c_px = goal_polygon_px(args.homography) if has_h else (None, None)
+    if goal_px is not None:
+        print(f"목표 영역 표시: 화면 중심 ({goal_c_px[0]:.0f}, {goal_c_px[1]:.0f}) px, 한 변 {2*GOAL_HALF_M*1000:.0f} mm (분홍 사각형)")
 
     hsv_ranges, min_area = load_hsv_config(args.hsv_config)
     ws_bounds = ((0.18, 0.46), (-0.16, 0.16)) if has_h else None
@@ -102,6 +131,11 @@ def main() -> None:
             t_prev = now
 
             vis = bgr.copy()
+            if goal_px is not None:
+                cv2.polylines(vis, [goal_px.reshape(-1, 1, 2)], True, (255, 0, 255), 2)
+                cv2.drawMarker(vis, (int(round(goal_c_px[0])), int(round(goal_c_px[1]))), (255, 0, 255), cv2.MARKER_CROSS, 12, 2)
+                cv2.putText(vis, "GOAL", (int(goal_px[:, 0].min()), int(goal_px[:, 1].min()) - 6),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 255), 2)
             if det.valid:
                 u, v = int(round(det.uv_px[0])), int(round(det.uv_px[1]))
                 cv2.circle(vis, (u, v), 7, (0, 255, 0), 2)

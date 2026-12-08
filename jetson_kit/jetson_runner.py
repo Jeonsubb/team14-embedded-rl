@@ -89,11 +89,38 @@ FOLDED_LIFT_RAD = -1.0      # shoulder_lift가 이보다 작으면 접힌 자세
 OBSERVE_FRAMES = 8
 OBSERVE_SPREAD_M = 0.004
 OBSERVE_TIMEOUT_S = 12.0
-AREA_GATE_RATIO = 0.6       # 집게가 열린 동안 면적이 기준의 60% 미만이면 (팔에 일부 가림) 위치를 갱신하지 않는다
+AREA_GATE_RATIO = 0.6       # 큐브를 쥐지 않은 동안 면적이 기준의 60% 미만이면 (팔에 일부 가림) 위치를 갱신하지 않는다
 JAW_HOLD_RAD = 0.35         # 시뮬 기준 그리퍼 각이 이보다 작으면 큐브를 쥔 상태로 본다
 SETTLE_TOL_RAD = 0.06
 RELEASE_MIN_JAW_RAD = 0.45  # task.yaml release_min_jaw_rad (시뮬 성공 판정과 같은 값)
 SUCCESS_HOLD_S = 1.0        # 집었다가 목표 안에서 놓은 상태가 이 시간 유지되면 정책을 멈춘다 (시뮬은 성공 시 에피소드 종료)
+
+# ---- 쥔 큐브 위치 추적 (12-08 실물 시험: 옮기는 동안 손목이 큐브를 가려 위치가 멈추거나 일부만 보여 10~25 mm 밀리면,
+# 정책이 '놓쳤다'고 보고 집게를 풀거나 공중에서 열었다) ----
+# 큐브를 쥐었다고 판단되는 동안에는 카메라 대신 FK로 계산한 집게 사이 위치를 큐브 위치로 쓴다 (시뮬 관측과 같은 기준).
+HOLD_JAW_MIN_RAD = 0.075    # 이보다 닫히면 턱 사이에 큐브가 없다 (실물 빈 집게 0.05~0.06, 큐브를 쥐면 약 0.12)
+HOLD_JAW_MAX_RAD = 0.30
+HOLD_ENTER_S = 0.25         # 닫는 명령인데 턱이 큐브에 막혀 멈춘 상태가 이 시간 이어지면 쥔 것으로 본다
+HOLD_NEAR_M = 0.030         # 쥘 때 집게 위치가 마지막 큐브 위치에서 이 거리 안이어야 한다
+HOLD_MAX_Z_M = 0.045
+HOLD_CUBE_LOCAL_M = np.array([0.0002, 0.0067, 0.0037], dtype=np.float64)  # 시뮬에서 쥔 큐브 중심 - 턱 사이 중점 (집게 좌표, 평균)
+SIM_CAM_ORIGIN_M = np.array([0.29084, 0.03815, 0.50913], dtype=np.float64)  # 시뮬 위 카메라 (관측 시차 계산용)
+SIM_CUBE_TOP_Z_M = 0.02015
+SIM_CUBE_HALF_M = 0.0125
+GOAL_DRAW_BGR = (255, 0, 255)
+
+
+def held_cube_obs_xy(kin: ArmKinematics, q6: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """쥔 큐브의 중심 (정책 좌표)과, 시뮬 관측과 같은 위 카메라 시차를 넣은 관측 xy."""
+    _, _, gap_mid, _ = kin.jaw_pads(q6)
+    _, _, _, R_g = kin.fk(q6[:5])
+    c = gap_mid + R_g @ HOLD_CUBE_LOCAL_M
+    top = float(c[2]) + SIM_CUBE_HALF_M
+    xy = c[:2].copy()
+    if top - SIM_CUBE_TOP_Z_M > 1e-5 and SIM_CAM_ORIGIN_M[2] > c[2] + 0.05:
+        t_ratio = (SIM_CAM_ORIGIN_M[2] - SIM_CUBE_TOP_Z_M) / (SIM_CAM_ORIGIN_M[2] - top)
+        xy = SIM_CAM_ORIGIN_M[:2] + (c[:2] - SIM_CAM_ORIGIN_M[:2]) * t_ratio
+    return c, xy
 
 
 def _trap_s(t: float, T: float, Tr: float) -> float:
@@ -238,6 +265,10 @@ class PolicyController:
         """Robot-frame XY (hand-eye calibration) -> board-aligned virtual frame used by the policy."""
         return PAN_AXIS_XY + _rot2(self.board_alpha) @ (np.asarray(xy, dtype=np.float64)[:2] - PAN_AXIS_XY)
 
+    def from_virtual_xy(self, xy: np.ndarray) -> np.ndarray:
+        """Policy (virtual) frame XY -> robot frame XY (inverse of to_virtual_xy), used for drawing on the camera image."""
+        return PAN_AXIS_XY + _rot2(-self.board_alpha) @ (np.asarray(xy, dtype=np.float64)[:2] - PAN_AXIS_XY)
+
     def reset_state(self, q_init: np.ndarray) -> None:
         self.q_target = np.clip(np.asarray(q_init, dtype=np.float64).copy(), self.q_low, self.q_high)
         self.q_cmd = self.q_target.copy()
@@ -325,6 +356,23 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         print(f"[CALIB] goal_center: robot ({g_robot[0]*1000:.1f}, {g_robot[1]*1000:+.1f}) mm -> policy ({ctrl.goal_center[0]*1000:.1f}, {ctrl.goal_center[1]*1000:+.1f}) mm (sim 390.0, +0.0)")
     else:
         print(f"[CALIB] Using default goal_center_xy = ({ctrl.goal_center[0]*1000:.1f}, {ctrl.goal_center[1]*1000:+.1f}) mm")
+
+    # 목표 영역을 카메라 화면에 그린다: 정책 좌표 -> 로봇 좌표 -> 호모그래피 역변환 (화면 픽셀)
+    H_inv = np.linalg.inv(hmap.H) if hasattr(hmap, "H") else None
+
+    def _robot_to_px(xy_robot: np.ndarray) -> np.ndarray:
+        p = H_inv @ np.array([float(xy_robot[0]), float(xy_robot[1]), 1.0], dtype=np.float64)
+        return p[:2] / p[2]
+
+    goal_px = None
+    goal_c_px = None
+    if H_inv is not None:
+        gc, gh = ctrl.goal_center[:2].copy(), ctrl.goal_half_width
+        corners = [gc + np.array([sx * gh[0], sy * gh[1]]) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        goal_px = np.array([_robot_to_px(ctrl.from_virtual_xy(c)) for c in corners]).round().astype(np.int32)
+        goal_c_px = _robot_to_px(ctrl.from_virtual_xy(gc))
+        print(f"[GOAL] 목표 영역: 화면 중심 ({goal_c_px[0]:.0f}, {goal_c_px[1]:.0f}) px, 한 변 {2*gh[0]*1000:.0f} mm "
+              "(영상·--show 화면에 분홍 사각형으로 표시)")
 
     hsv_ranges, min_area = load_hsv_config(args.hsv_config)
     ws_bounds = ((0.18, 0.46), (-0.16, 0.16))
@@ -427,6 +475,7 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         cam.release(); node.destroy_node(); rclpy.shutdown(); return
 
     last_valid_xy: np.ndarray | None = None
+    hold_state = {"on": False}
     run_dur = min(args.duration, 10.0) if dry_run else args.duration
 
     # Trial logger (video MP4 + CSV telemetry): 큐브 확인 -> 펼치기 -> RL -> 복귀 전체를 기록
@@ -441,7 +490,7 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
     if csv_writer is not None:
         csv_writer.writerow(["t_s", "phase", "det_valid", "det_area", "det_used", "cube_x_mm", "cube_y_mm",
                              "ee_x_mm", "ee_y_mm", "ee_z_mm",
-                             "q0", "q1", "q2", "q3", "q4", "q5", "cmd0", "cmd1", "cmd2", "cmd3", "cmd4", "cmd5", "loop_ms"])
+                             "q0", "q1", "q2", "q3", "q4", "q5", "cmd0", "cmd1", "cmd2", "cmd3", "cmd4", "cmd5", "loop_ms", "hold"])
     vid_writer = None
     if not args.no_record:
         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
@@ -464,15 +513,24 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
                 *[round(float(v), 4) for v in q_now],
                 *[round(float(v), 4) for v in q_cmd],
                 round(loop_ms, 2),
+                int(hold_state["on"]),
             ])
         if bgr is not None and (vid_writer is not None or args.show):
             vis = bgr.copy()
+            if goal_px is not None:
+                cv2.polylines(vis, [goal_px.reshape(-1, 1, 2)], True, GOAL_DRAW_BGR, 2)
+                cv2.drawMarker(vis, (int(round(goal_c_px[0])), int(round(goal_c_px[1]))), GOAL_DRAW_BGR, cv2.MARKER_CROSS, 12, 2)
+                cv2.putText(vis, "GOAL", (int(goal_px[:, 0].min()), int(goal_px[:, 1].min()) - 6),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, GOAL_DRAW_BGR, 2)
+            if hold_state["on"] and H_inv is not None and last_valid_xy is not None:
+                hp = _robot_to_px(ctrl.from_virtual_xy(last_valid_xy))
+                cv2.circle(vis, (int(round(hp[0])), int(round(hp[1]))), 9, (255, 255, 0), 2)
             if det_valid:
                 cv2.circle(vis, (int(det.uv_px[0]), int(det.uv_px[1])), 7, (0, 255, 0) if det_used else (0, 0, 255), 2)
             c_str = f"({last_valid_xy[0]*1000:.0f},{last_valid_xy[1]*1000:+.0f})mm" if last_valid_xy is not None else "NONE"
             cv2.putText(vis, f"{'DRY-RUN' if dry_run else 'V4 LIVE'} | {phase} | t={elapsed:5.2f}s | cube={c_str}",
                         (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 255, 255), 2)
-            cv2.putText(vis, f"ee=({ee_xyz[0]*1000:.0f},{ee_xyz[1]*1000:+.0f},{ee_xyz[2]*1000:.0f})mm jaw={q_now[5]:.2f} det={int(det_valid)}",
+            cv2.putText(vis, f"ee=({ee_xyz[0]*1000:.0f},{ee_xyz[1]*1000:+.0f},{ee_xyz[2]*1000:.0f})mm jaw={q_now[5]:.2f} det={int(det_valid)}{' HOLD(FK)' if hold_state['on'] else ''}",
                         (10, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (200, 255, 200), 1)
             if vid_writer is not None:
                 vid_writer.write(vis)
@@ -567,20 +625,43 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         hold_steps = 0
         release_steps = 0
         was_holding = False
+        hold_cnt = 0
+        hold_enter_steps = max(1, int(round(HOLD_ENTER_S * ctrl.hz)))
+        hold_state["on"] = False
+        q_cmd_prev = latest_q.copy()
         while not stop_flag and (time.monotonic() - t_policy) < run_dur:
             t_loop = time.monotonic()
             rclpy.spin_once(node, timeout_sec=0.005)
             bgr, det = _grab()
             det_used = False
-            if det is not None and det.valid:
+            # 쥔 큐브 추적: 닫는 명령인데 턱이 큐브에 막혀 멈춰 있으면 쥔 것으로 보고, 큐브 위치를 집게 FK로 계산한다
+            q_h = latest_q.copy()
+            jaw = float(q_h[5])
+            c_hold, xy_hold = held_cube_obs_xy(ctrl.kin, q_h)
+            if not hold_state["on"]:
+                blocked = HOLD_JAW_MIN_RAD <= jaw <= HOLD_JAW_MAX_RAD and q_cmd_prev[5] <= jaw - 0.03
+                near = float(np.linalg.norm(c_hold[:2] - last_valid_xy)) < HOLD_NEAR_M and float(c_hold[2]) < HOLD_MAX_Z_M
+                hold_cnt = hold_cnt + 1 if (blocked and near) else 0
+                if hold_cnt >= hold_enter_steps:
+                    hold_state["on"] = True
+                    print(f"[HOLD] 큐브를 쥐었습니다 (턱 {jaw:.2f} rad, t={time.monotonic() - t_policy:.1f}s). "
+                          "놓을 때까지 큐브 위치를 집게 FK로 추적합니다.", flush=True)
+            elif jaw < HOLD_JAW_MIN_RAD or jaw > JAW_HOLD_RAD:
+                hold_state["on"] = False
+                hold_cnt = 0
+                why = "턱이 끝까지 닫힘 = 큐브가 빠짐" if jaw < HOLD_JAW_MIN_RAD else "턱이 열림 = 놓음"
+                print(f"[HOLD] 해제 ({why}, 턱 {jaw:.2f} rad, t={time.monotonic() - t_policy:.1f}s). 카메라 검출로 돌아갑니다.", flush=True)
+            if hold_state["on"]:
+                last_valid_xy = xy_hold.copy()
+            elif det is not None and det.valid:
                 xy_v = ctrl.to_virtual_xy(det.xy_m)
-                holding = latest_q[5] < JAW_HOLD_RAD
-                area_ok = holding or det.area_px >= AREA_GATE_RATIO * ref_area
-                if area_ok and np.linalg.norm(xy_v - last_valid_xy) < 0.08:
+                # 팔에 일부 가린 검출은 중심이 밀리므로 (12-08 실물 10~25 mm) 쥐지 않은 동안에는 항상 면적으로 거른다
+                if det.area_px >= AREA_GATE_RATIO * ref_area and np.linalg.norm(xy_v - last_valid_xy) < 0.08:
                     last_valid_xy = xy_v.copy()
                     det_used = True
 
             q_cmd, _ = ctrl.step(latest_q, latest_qd, last_valid_xy, dt=dt)
+            q_cmd_prev = q_cmd.copy()
             _publish(q_cmd)
             loop_ms = (time.monotonic() - t_loop) * 1000.0
             if step_idx % 10 == 0:
@@ -588,7 +669,7 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
                 print(
                     f"  t={time.monotonic() - t_policy:5.2f}s | cube=({last_valid_xy[0]*1000:5.1f},{last_valid_xy[1]*1000:+5.1f})mm "
                     f"det={int(det is not None and det.valid)}/{int(det_used)} | ee=({ee_xyz[0]*1000:5.1f},{ee_xyz[1]*1000:+5.1f},{ee_xyz[2]*1000:4.1f})mm | "
-                    f"jaw={latest_q[5]:.2f}->{q_cmd[5]:.2f} | roll={q_cmd[4]:+.2f} | {loop_ms:4.1f}ms",
+                    f"jaw={latest_q[5]:.2f}->{q_cmd[5]:.2f}{' HOLD' if hold_state['on'] else ''} | roll={q_cmd[4]:+.2f} | {loop_ms:4.1f}ms",
                     flush=True,
                 )
             _log("policy", bgr, det, det_used, q_cmd, loop_ms)
