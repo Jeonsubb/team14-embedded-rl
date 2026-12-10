@@ -2,7 +2,7 @@
 """Step 1: One-click Lab 410 Jetson Environment Doctor.
 
 Verifies ROS 2, system GStreamer OpenCV, NumPy, PyYAML, Feetech STS3215 SDK, /dev/ttyACM0 permissions,
-V4 48D pure-NumPy actor weights & inference latency, and optional YOLO/CUDA environment.
+V4 48D pure-NumPy actor weights & inference latency, and the YOLO/CUDA environment (required in v9).
 """
 from __future__ import annotations
 
@@ -120,21 +120,23 @@ def main() -> int:
     except Exception as e:
         all_ok &= check("V4 48D 정책 추론", False, str(e))
 
-    # 5. Optional YOLO / CUDA environment (only needed for --detector yolo or hybrid)
-    print("\n--- [선택 사항] YOLO / Hybrid 검출기 점검 (OpenCV 단독 모드 시 불필요) ---")
+    # 5. YOLO environment (v9: the first cube detection always uses YOLO, required by the course notice)
+    print("\n--- [필수] YOLO 환경 점검 (v9 실행기는 처음 큐브 탐지를 YOLO로 하므로 ~/week7/.venv가 필요) ---")
     try:
         import torch
         cuda_ok = torch.cuda.is_available()
-        check("PyTorch / CUDA", cuda_ok, f"torch {torch.__version__}, CUDA={'ON' if cuda_ok else 'OFF'}", "YOLO 사용 시 Jetson NVIDIA torch 환경(~/week7/.venv) 활성화", warn_only=True)
+        check("PyTorch / CUDA", cuda_ok, f"torch {torch.__version__}, CUDA={'ON' if cuda_ok else 'OFF'}",
+              "CUDA가 꺼져 있으면 YOLO가 느립니다. Jetson NVIDIA torch 환경(~/week7/.venv)을 활성화하세요", warn_only=True)
     except Exception as e:
-        check("PyTorch", False, f"미설치 ({e}) -> --detector opencv 모드는 문제없이 실행 가능", "YOLO 사용 시 source ~/week7/.venv/bin/activate", warn_only=True)
+        all_ok &= check("PyTorch", False, f"미설치 ({e})", "source ~/week7/.venv/bin/activate")
 
     try:
         import ultralytics
         pt_ok = (KIT / "models/vision_pose_best.pt").is_file()
-        check("Ultralytics YOLO", pt_ok, f"ultralytics {ultralytics.__version__}, vision_pose_best.pt={'OK' if pt_ok else 'MISSING'}", warn_only=True)
+        all_ok &= check("Ultralytics YOLO", pt_ok, f"ultralytics {ultralytics.__version__}, vision_pose_best.pt={'OK' if pt_ok else 'MISSING'}",
+                        "models/vision_pose_best.pt가 있는지 확인하세요")
     except Exception as e:
-        check("Ultralytics YOLO", False, f"미설치 ({e}) -> --detector opencv 모드 사용 권장", "YOLO 사용 시 source ~/week7/.venv/bin/activate", warn_only=True)
+        all_ok &= check("Ultralytics YOLO", False, f"미설치 ({e})", "source ~/week7/.venv/bin/activate")
 
     print("\n" + "=" * 72)
     if all_ok:

@@ -20,6 +20,7 @@ import re
 from datetime import datetime
 import json
 import signal
+import threading
 import time
 from pathlib import Path
 
@@ -29,7 +30,7 @@ import yaml
 
 from camera_io import TopCameraSource, load_hsv_config
 from kinematics import CHAIN_OFFSETS, ArmKinematics
-from vision import HomographyMapper, OpenCVCubeDetector, YoloHybridCubeDetector
+from vision import CubeDetection, HomographyMapper, OpenCVCubeDetector, YoloHybridCubeDetector
 
 KIT = Path(__file__).resolve().parent
 GRIP_LOW_RAD = 0.04
@@ -93,7 +94,11 @@ AREA_GATE_RATIO = 0.6       # 큐브를 쥐지 않은 동안 면적이 기준의
 JAW_HOLD_RAD = 0.35         # 시뮬 기준 그리퍼 각이 이보다 작으면 큐브를 쥔 상태로 본다
 SETTLE_TOL_RAD = 0.06
 RELEASE_MIN_JAW_RAD = 0.45  # task.yaml release_min_jaw_rad (시뮬 성공 판정과 같은 값)
-SUCCESS_HOLD_S = 1.0        # 집었다가 목표 안에서 놓은 상태가 이 시간 유지되면 정책을 멈춘다 (시뮬은 성공 시 에피소드 종료)
+# 집었다가 목표 안에서 놓은 상태(턱 0.45 rad 이상)가 이 시간 유지되면 정책을 멈추고 집게를 위로 빼낸다. 규정의 2초 유지는
+# 큐브 상태 조건이라, 정책을 멈춘 뒤 팔이 빠지는 동안에도 큐브가 그대로 있으면 채워진다. 2초로 늘리지 않는 이유: 놓은 뒤
+# 집게가 큐브 위에 머무는 동안 위 카메라가 큐브를 가려 위치를 갱신할 수 없고 (실물 075512도 면적 30% 미만), 시뮬 하네스에서
+# 정책이 큐브를 다시 집으러 감 (2초: 10회 중 2~3회 성공, 1초: 5~6회. 순수 시뮬은 가림이 없어 다시 집지 않음)
+SUCCESS_HOLD_S = 1.0
 
 # ---- 쥔 큐브 위치 추적 (12-08 실물 시험: 옮기는 동안 손목이 큐브를 가려 위치가 멈추거나 일부만 보여 10~25 mm 밀리면,
 # 정책이 '놓쳤다'고 보고 집게를 풀거나 공중에서 열었다) ----
@@ -108,6 +113,59 @@ SIM_CAM_ORIGIN_M = np.array([0.29084, 0.03815, 0.50913], dtype=np.float64)  # �
 SIM_CUBE_TOP_Z_M = 0.02015
 SIM_CUBE_HALF_M = 0.0125
 GOAL_DRAW_BGR = (255, 0, 255)
+# 쥔 동안 집게를 조이는 정도 제한 (12-08 실물: 비스듬한 큐브를 모서리로 물면 턱이 0.22 rad에서 멈춰 명령과 0.18 rad 차이로
+# 계속 조였고, 그동안 팔 전체가 7초 멈춤 = 집게 서보 과부하로 arm_io_node 쓰기 실패 추정). 정상으로 쥘 때 차이는 0.075~0.08 rad.
+# v8 모델은 학습 환경에도 같은 범위를 넣어 학습했다 (emb_tp_v4_realft GRIP_SQ_CAP_RAD=0.09: 양쪽 턱이 큐브에 닿아 있으면
+# 실제로 보내는 집게 명령만 제한하고 정책 내부 명령·관측은 그대로 = 이 실행기와 같은 방식). 넘으면 감점(REALFT_GRIPPEN_W=0.1)도 함께 줌
+GRIP_SQUEEZE_MAX_RAD = 0.09
+# 놓을 때 턱이 열리는 동안 정책은 집게를 이미 옮기기 시작하므로, 턱이 쥔 각도(쥔 동안 최솟값)보다 이만큼 넘게 열리면
+# 큐브가 풀린 것으로 보고 그 직전 FK 위치에 큐브 관측을 고정한다 (12-08 실물: 운반 중 턱은 최솟값보다 최대 0.032 rad 올라감.
+# 시뮬: 턱 0.35까지 따라가면 놓은 위치와 11 mm 어긋나, 놓은 뒤 정책이 큐브를 다시 집으러 감)
+HOLD_FIRM_RAD = 0.05
+# 정책 EE 명령 높이 상한 (12-09 시뮬: 큐브가 로봇 오른쪽(-y) 가장자리에 있으면 정책이 큐브 위로 145 mm까지 올라가
+# 손목 기울기 최소 자세에서 멈추는 일이 있었다. 상한 90 mm로 잡음 있는 조건의 '준비 자세 멈춤'이 7/60 -> 1/60,
+# -y 가장자리 현실 조건 성공 28/60 -> 39/60. 정상 집기·운반은 이 높이 아래라 성공률 변화 없음. 관측 정규화는 그대로)
+# v8 모델은 학습 환경에도 같은 행동 범위를 넣어 학습했다 (emb_tp_v4_realft EE_CMD_Z_MAX_M=0.09, 집게 높이가 90 mm를 넘으면
+# 1 cm당 0.02 감점도 함께 줌). 정책 입장에서는 작업 공간 한계(ee_ws)와 같은 행동 범위이고, 실행기만의 보정이 아님
+EE_CMD_Z_MAX_M = 0.090
+# 정책에 보여 줄 목표를 옮기는 조준 보정 (정책 좌표 mm). 시뮬 이득이 작아 기본은 끔 (--aim-offset-mm로 시험)
+AIM_OFFSET_MM = (0.0, 0.0)
+# 오른쪽(-y) 가장자리 큐브 보정 (12-09 시뮬): 큐브가 정책 좌표 y < -45 mm에 있으면 정책이 큐브 위에서 머뭇거리는 일이 잦다
+# (y -60~-45 mm 성공 24/40, -45~-35 mm 39/40). 큐브를 확인한 뒤 장면(작업판 = 큐브 + 목표)을 어깨 회전축 중심으로
+# 필요한 만큼만 더 돌려 정책에는 큐브가 y = EDGE_ROT_TARGET_Y_M에 있는 것처럼 보여 준다 (가상 shoulder_pan 보정과 같은 방식).
+# 시뮬 y -60~-45 mm: 잡음 있는 조건 24/40 -> 32/40, 현실 조건 27/40 -> 32/40. y >= -40 mm인 큐브는 변화 없음.
+# v8 모델은 학습 환경에서도 같은 방식으로 장면을 돌려 학습했다 (emb_tp_v4_realft VIRT_TARGET_Y=-0.040, VIRT_MAX=0.045,
+# 학습 큐브의 25%를 y -60~-45 mm에 배치). 작업판 회전 보정([CALIB])처럼 학습과 실물에 공통인 관측 좌표 변환
+EDGE_ROT_TARGET_Y_M = -0.040
+EDGE_ROT_MAX_RAD = 0.045
+# 처음 큐브 탐지는 YOLO로 한다 (과제 공지: 처음 객체 탐지를 OpenCV만으로 하면 안 되고, YOLO 탐지 + OpenCV 전처리·후처리는 가능).
+# 접힌 자세에서 YOLO가 시작 구역 안의 큐브 박스를 찾으면, 같은 프레임의 그 박스 안에서만 HSV로 큐브 윗면 중심을 보정한다 (후처리).
+# 연속 OBSERVE_FRAMES장이 같은 자리면 확정한다. 정책 중에는 이렇게 확정한 큐브를 HSV로 추적한다 (확정 위치에서 80 mm 안의 검출만 사용).
+YOLO_CHECK_CONF = 0.25      # YOLO predict 신뢰도 하한 (화면 표시용)
+YOLO_LATCH_CONF = 0.5       # 처음 탐지로 인정하는 신뢰도
+YOLO_MATCH_M = 0.020        # 박스 안 HSV 중심이 YOLO 박스 중심에서 이만큼 안이어야 같은 큐브로 본다
+YOLO_BOX_PAD = 0.25         # HSV 보정 영역 = YOLO 박스를 각 변 길이의 25%만큼 넓힌 영역
+# --yolo-track: 정책 동안에도 YOLO가 찾은 큐브 박스 안에서만 HSV로 위치를 갱신한다. YOLO는 별도 스레드에서 최신 프레임을 계속 처리하고
+# (20 Hz 제어 루프를 막지 않음), 제어 루프는 YOLO_TRACK_MAX_AGE_S보다 오래된 박스는 쓰지 않는다 (그동안은 위치를 갱신하지 않음).
+YOLO_TRACK_MAX_AGE_S = 0.5
+YOLO_TRACK_NEAR_M = 0.08    # 마지막 큐브 위치에서 이 거리 안의 YOLO 박스만 같은 큐브로 본다 (HSV 갱신 거리 제한과 같음)
+# YOLO로 확정한 경우 HSV 면적 기준이 없다: 정책 첫 YOLO_REF_S초(준비 자세, 팔이 큐브를 가리지 않음) 동안 확정 위치 근처 HSV 검출 면적의
+# 최댓값을 기준으로 삼아 HSV 갱신을 다시 쓴다 (시뮬: HSV 갱신 없이 확정 위치만 쓰면 10개 중 5개, 갱신하면 9개 성공)
+YOLO_REF_S = 1.0
+START_ZONE_XY = ((0.245, 0.355), (-0.085, 0.085))  # 규정 시작 범위 X [0.270, 0.330], Y [-0.060, 0.060] + 25 mm
+
+
+def edge_rotation_rad(cube_xy_v: np.ndarray, target_y: float, max_rad: float) -> float:
+    """정책 좌표 큐브 XY를 어깨 회전축(PAN_AXIS_XY) 중심으로 돌려 y >= target_y가 되게 하는 회전량 (0..max_rad)."""
+    if max_rad <= 0.0:
+        return 0.0
+    d = np.asarray(cube_xy_v, dtype=np.float64)[:2] - PAN_AXIS_XY
+    r = float(np.hypot(d[0], d[1]))
+    if r < 1e-6 or float(cube_xy_v[1]) >= target_y:
+        return 0.0
+    a_c = float(np.arctan2(d[1], d[0]))
+    a_t = float(np.arcsin(np.clip((target_y - PAN_AXIS_XY[1]) / r, -1.0, 1.0)))
+    return float(min(max(0.0, a_t - a_c), max_rad))
 
 
 def held_cube_obs_xy(kin: ArmKinematics, q6: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -241,6 +299,9 @@ class PolicyController:
         self.kin = ArmKinematics(self.q_low, self.q_high)
         self.goal_center = np.array(self.manifest["goal_center_m"], dtype=np.float64)
         self.goal_half_width = np.array(self.manifest.get("goal_half_width_m", [0.025, 0.025]), dtype=np.float64)
+        # 정책 관측에만 쓰는 조준 보정 (성공 판정과 화면 표시는 goal_center 그대로)
+        self.aim_offset = np.zeros(3, dtype=np.float64)
+        self.ee_z_cmd_max = EE_CMD_Z_MAX_M
         self.ee_ws_low = np.array(self.ctrl["ee_ws_low"], dtype=np.float64)
         self.ee_ws_high = np.array(self.ctrl["ee_ws_high"], dtype=np.float64)
         self.xy_center = 0.5 * (self.ee_ws_low[:2] + self.ee_ws_high[:2])
@@ -289,11 +350,12 @@ class PolicyController:
         cube_xy_norm = (cube_xy - self.xy_center) / self.xy_half
         cube_rel_ee_xy = (cube_xy - ee_xyz[:2]) / 0.15
         cube_rel_gap_xy = (cube_xy - gap_mid_xyz[:2]) / 0.15
-        goal_rel_ee_xyz = (self.goal_center - ee_xyz) / 0.20
-        goal_rel_cube_xy = (self.goal_center[:2] - cube_xy) / 0.20
+        gc = self.goal_center + self.aim_offset
+        goal_rel_ee_xyz = (gc - ee_xyz) / 0.20
+        goal_rel_cube_xy = (gc[:2] - cube_xy) / 0.20
         w_g = float(np.min(self.goal_half_width))
-        cube_goal_prox = np.array([np.exp(-float(np.linalg.norm(self.goal_center[:2] - cube_xy)) / w_g)], dtype=np.float64)
-        raw_margin = float(np.min(self.goal_half_width - np.abs(cube_xy - self.goal_center[:2])))
+        cube_goal_prox = np.array([np.exp(-float(np.linalg.norm(gc[:2] - cube_xy)) / w_g)], dtype=np.float64)
+        raw_margin = float(np.min(self.goal_half_width - np.abs(cube_xy - gc[:2])))
         cube_goal_margin = np.array([np.clip(raw_margin / w_g, -2.0, 1.0)], dtype=np.float64)
         obs = np.concatenate([
             q_norm, qd_norm, q_err_norm, ee_norm, ee_app, ee_cls, ee_err_norm,
@@ -310,6 +372,8 @@ class PolicyController:
             ee_act, _, _, _ = self.kin.fk(q[:5])
             self.ee_cmd = np.clip(self.ee_cmd, ee_act - self.ee_max_lead, ee_act + self.ee_max_lead)
             self.ee_cmd = np.clip(self.ee_cmd + act[:3] * self.ee_delta_xyz, self.ee_ws_low, self.ee_ws_high)
+            if self.ee_z_cmd_max > 0.0:
+                self.ee_cmd[2] = min(float(self.ee_cmd[2]), self.ee_z_cmd_max)
             self.pitch_cmd = float(np.clip(self.pitch_cmd + act[3] * self.ee_delta_pitch, self.ee_pitch_low, self.ee_pitch_high))
             q5_target, _ = self.kin.solve_ik(self.ee_cmd, self.pitch_cmd, q[:5], max_iters=10)
             self.q_target = np.clip(np.r_[q5_target, grip_target], self.q_low, self.q_high)
@@ -350,6 +414,13 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         print(f"[CALIB] 작업판 회전 {np.degrees(-alpha):+.2f} deg (보정점 {n_pts}개) -> 가상 shoulder_pan 보정 {np.degrees(alpha):+.2f} deg, "
               f"남는 이동 ({resid[0]*1000:+.1f}, {resid[1]*1000:+.1f}) mm")
     ctrl.set_board_alignment(alpha)
+    aim_mm = getattr(args, "aim_offset_mm", list(AIM_OFFSET_MM))
+    ctrl.aim_offset[:2] = np.array(aim_mm, dtype=np.float64) * 1e-3
+    ctrl.ee_z_cmd_max = max(0.0, float(getattr(args, "ee_z_max_mm", EE_CMD_Z_MAX_M * 1000.0))) * 1e-3
+    print(f"[CALIB] 정책 EE 명령 높이 상한: {'끔' if ctrl.ee_z_cmd_max <= 0 else f'{ctrl.ee_z_cmd_max*1000:.0f} mm'}")
+    if np.any(ctrl.aim_offset != 0.0):
+        print(f"[CALIB] 조준 보정: 정책에는 목표를 ({aim_mm[0]:+.1f}, {aim_mm[1]:+.1f}) mm 옮겨 보여 줍니다 "
+              "(관절 정지 마찰 때문에 놓는 위치가 목표보다 앞(-x)·왼쪽(+y)으로 치우치는 것을 상쇄; 끄려면 --aim-offset-mm 0 0)")
     if "goal_center_robot_xy" in h_raw:
         g_robot = np.array(h_raw["goal_center_robot_xy"], dtype=np.float64)
         ctrl.goal_center[:2] = ctrl.to_virtual_xy(g_robot)
@@ -373,6 +444,22 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         goal_c_px = _robot_to_px(ctrl.from_virtual_xy(gc))
         print(f"[GOAL] 목표 영역: 화면 중심 ({goal_c_px[0]:.0f}, {goal_c_px[1]:.0f}) px, 한 변 {2*gh[0]*1000:.0f} mm "
               "(영상·--show 화면에 분홍 사각형으로 표시)")
+
+    yolo = None
+    if not getattr(args, "no_yolo", False):
+        try:
+            from ultralytics import YOLO
+            yolo = YOLO(str(args.yolo_model))
+            yolo.predict(np.zeros((480, 640, 3), dtype=np.uint8), imgsz=640, conf=YOLO_CHECK_CONF, verbose=False)  # 첫 추론 준비
+            print(f"[YOLO] {args.yolo_model.name} 준비 완료 (클래스 {yolo.names}). 처음 큐브 탐지는 YOLO로 하고, "
+                  "YOLO 박스 안에서만 HSV로 중심을 보정합니다.")
+        except Exception as exc:
+            print(f"[ABORT] YOLO를 불러오지 못했습니다 ({type(exc).__name__}: {exc}).\n"
+                  "        과제 공지에 따라 처음 큐브 탐지는 YOLO로 해야 하므로 실행하지 않습니다. "
+                  "~/week7/.venv를 활성화했는지, --yolo-model 경로가 맞는지 확인하세요.")
+            return
+    else:
+        print("[주의] --no-yolo: YOLO 없이 HSV만으로 큐브를 찾습니다. 과제 공지상 시험에서는 쓰면 안 되는 점검용 옵션입니다.")
 
     hsv_ranges, min_area = load_hsv_config(args.hsv_config)
     ws_bounds = ((0.18, 0.46), (-0.16, 0.16))
@@ -545,6 +632,60 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
             return None, None
         return bgr, detector.detect(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
 
+    yolo_track = bool(getattr(args, "yolo_track", False)) and yolo is not None
+    yt_sync_every = int(getattr(args, "yolo_track_sync_every", 0) or 0)
+    yt = {"cubes": [], "t": -1.0e9, "frame": None, "t_frame": 0.0, "n": 0, "k": 0}
+    yt_lock = threading.Lock()
+    yt_wake = threading.Event()
+    yt_stop = threading.Event()
+    no_det = lambda: CubeDetection(np.zeros(2, dtype=np.float64), np.zeros(2, dtype=np.float64), False, 0.0, 0.0)
+
+    def _yolo_track_worker():
+        while not yt_stop.is_set():
+            if not yt_wake.wait(0.1):
+                continue
+            yt_wake.clear()
+            with yt_lock:
+                bgr_w, t_frame = yt["frame"], yt["t_frame"]
+                yt["frame"] = None
+            if bgr_w is None:
+                continue
+            try:
+                cubes_w = _yolo_cubes(bgr_w)
+            except Exception as exc:  # 추론 실패는 그 프레임만 버린다
+                print(f"  [YOLO] 추적 추론 실패 ({type(exc).__name__}: {exc})", flush=True)
+                continue
+            with yt_lock:
+                yt["cubes"], yt["t"] = cubes_w, t_frame
+                yt["n"] += 1
+
+    def _grab_track():
+        """--yolo-track: 최근 YOLO 큐브 박스(마지막 큐브 위치에서 YOLO_TRACK_NEAR_M 안) 안에서만 HSV로 위치를 찾는다."""
+        ok, bgr = cam.read()
+        if not ok or bgr is None:
+            return None, None
+        now = time.monotonic()
+        if yt_sync_every > 0:  # 점검용 동기 모드: N장마다 제어 루프 안에서 YOLO를 돌린다
+            yt["k"] += 1
+            if (yt["k"] - 1) % yt_sync_every == 0:
+                yt["cubes"], yt["t"] = _yolo_cubes(bgr), now
+                yt["n"] += 1
+        else:
+            with yt_lock:
+                yt["frame"], yt["t_frame"] = bgr, now
+            yt_wake.set()
+        with yt_lock:
+            cubes, t_box = list(yt["cubes"]), yt["t"]
+        if now - t_box > YOLO_TRACK_MAX_AGE_S or not cubes or last_valid_xy is None:
+            return bgr, no_det()
+        near = [c for c in cubes if float(np.linalg.norm(c[2] - last_valid_xy)) < YOLO_TRACK_NEAR_M]
+        if not near:
+            return bgr, no_det()
+        _conf, _name, _xy, (x1, y1, x2, y2) = min(near, key=lambda c: float(np.linalg.norm(c[2] - last_valid_xy)))
+        pw, ph = YOLO_BOX_PAD * (x2 - x1), YOLO_BOX_PAD * (y2 - y1)
+        roi = (int(np.floor(x1 - pw)), int(np.floor(y1 - ph)), int(np.ceil(x2 + pw)), int(np.ceil(y2 + ph)))
+        return bgr, opencv_det.detect(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), roi_xyxy=roi)
+
     def _observe(timeout_s: float):
         """팔이 접힌 상태에서 큐브를 연속 OBSERVE_FRAMES 프레임 안정적으로 검출하면 (xy, 면적)을 확정한다."""
         hist: list = []
@@ -590,6 +731,76 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
             print(f"  [주의] {phase}: 목표 자세와 최대 {err:.3f} rad 차이가 남은 채로 다음 단계로 넘어갑니다.")
         return not stop_flag
 
+    def _yolo_cubes(bgr) -> list:
+        """YOLO 큐브 박스 -> [(conf, 이름, 정책 좌표 xy, (x1, y1, x2, y2))]."""
+        res = yolo.predict(bgr, imgsz=640, conf=YOLO_CHECK_CONF, verbose=False)
+        out = []
+        if not res or res[0].boxes is None or len(res[0].boxes) == 0:
+            return out
+        b = res[0].boxes
+        for cid, conf, box in zip(b.cls.cpu().numpy().astype(int), b.conf.cpu().numpy(), b.xyxy.cpu().numpy()):
+            name = str(yolo.names[int(cid)])
+            if not name.startswith("cube"):
+                continue
+            x1, y1, x2, y2 = (float(v) for v in box)
+            xy_v = ctrl.to_virtual_xy(hmap.pixel_to_plane_xy(np.array([0.5 * (x1 + x2), 0.5 * (y1 + y2)])))
+            out.append((float(conf), name, xy_v, (x1, y1, x2, y2)))
+        return out
+
+    def _draw_yolo(bgr, cubes: list, ok_fn):
+        vis = bgr.copy()
+        for conf, name, xy_v, (x1, y1, x2, y2) in cubes:
+            col = (0, 255, 255) if ok_fn(conf, xy_v) else (128, 128, 128)
+            cv2.rectangle(vis, (int(x1), int(y1)), (int(x2), int(y2)), col, 2)
+            cv2.putText(vis, f"YOLO {name} {conf:.2f}", (int(x1), max(12, int(y1) - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1)
+        return vis
+
+    def _observe_yolo(timeout_s: float):
+        """처음 큐브 탐지 (팔을 접은 상태): YOLO가 시작 구역 안에서 찾은 큐브 박스(신뢰도 YOLO_LATCH_CONF 이상) 안에서만
+        HSV로 큐브 윗면 중심을 보정한다. 연속 OBSERVE_FRAMES장이 같은 자리면 확정한다.
+        반환: (정책 좌표 xy, HSV 면적 또는 None, (YOLO 클래스 이름, 신뢰도, 보정 중심과 YOLO 박스 중심의 차이 m))."""
+        (xl, xh), (yl, yh) = START_ZONE_XY
+        in_zone = lambda conf, xy: conf >= YOLO_LATCH_CONF and xl <= xy[0] <= xh and yl <= xy[1] <= yh
+        hist: list = []
+        t0 = time.monotonic()
+        while not stop_flag and time.monotonic() - t0 < timeout_s:
+            t_loop = time.monotonic()
+            rclpy.spin_once(node, timeout_sec=0.002)
+            ok, bgr = cam.read()
+            if not ok or bgr is None:
+                continue
+            cubes = _yolo_cubes(bgr)
+            good = [c for c in cubes if in_zone(c[0], c[2])]
+            vis = _draw_yolo(bgr, cubes, in_zone)
+            entry = None
+            if good:
+                conf, name, xy_y, (x1, y1, x2, y2) = max(good, key=lambda c: c[0])
+                pw, ph = YOLO_BOX_PAD * (x2 - x1), YOLO_BOX_PAD * (y2 - y1)
+                roi = (int(np.floor(x1 - pw)), int(np.floor(y1 - ph)), int(np.ceil(x2 + pw)), int(np.ceil(y2 + ph)))
+                sub = opencv_det.detect(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), roi_xyxy=roi)
+                xy_h = ctrl.to_virtual_xy(sub.xy_m) if sub.valid else None
+                if xy_h is not None and float(np.linalg.norm(xy_h - xy_y)) < YOLO_MATCH_M:
+                    entry = (xy_y, xy_h, float(sub.area_px), name, conf)
+                    cv2.circle(vis, (int(sub.uv_px[0]), int(sub.uv_px[1])), 5, (0, 255, 0), 2)
+                else:
+                    entry = (xy_y, None, None, name, conf)
+            hist.append(entry)
+            _log("observe", vis, None, False, latest_q.copy(), (time.monotonic() - t_loop) * 1000.0)
+            recent = hist[-OBSERVE_FRAMES:]
+            if len(recent) == OBSERVE_FRAMES and all(r is not None for r in recent):
+                refined = all(r[1] is not None for r in recent)
+                xy = np.array([r[1] if refined else r[0] for r in recent])
+                med = np.median(xy, axis=0)
+                if float(np.max(np.linalg.norm(xy - med, axis=1))) < OBSERVE_SPREAD_M:
+                    yolo_med = np.median(np.array([r[0] for r in recent]), axis=0)
+                    info = (recent[-1][3], float(np.median([r[4] for r in recent])), float(np.linalg.norm(med - yolo_med)))
+                    area = float(np.median([r[2] for r in recent])) if refined else None
+                    return med, area, info
+            rem = dt - (time.monotonic() - t_loop)
+            if rem > 0:
+                time.sleep(rem)
+        return None, None, None
+
     try:
         if dry_run:
             print("\n[DRY-RUN] 토크 OFF 안전 점검 모드 (/joint_targets를 발행하지 않고 큐브 확인과 추론만 확인합니다) ...")
@@ -599,15 +810,61 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         t_start = time.monotonic()
 
         # 1) 접힌 자세에서 큐브 위치 확정 (팔이 카메라를 가리지 않는 상태)
-        print("[OBSERVE] 팔을 접은 채로 큐브 위치를 확인합니다 ...")
-        cube_xy0, ref_area = _observe(OBSERVE_TIMEOUT_S)
+        by_yolo = False
+        if yolo is not None:
+            print("[OBSERVE] 팔을 접은 채로 YOLO로 큐브를 찾습니다 ...")
+            cube_xy0, ref_area, yinfo = _observe_yolo(OBSERVE_TIMEOUT_S)
+            if cube_xy0 is not None:
+                if ref_area is None:
+                    by_yolo = True
+                    ref_area = float("inf")  # HSV 면적 기준이 없으므로, 쥐기 전에는 YOLO로 확정한 위치를 유지한다
+                    print(f"[YOLO] {yinfo[0]} (신뢰도 {yinfo[1]:.2f}): 박스 안에서 HSV 중심을 찾지 못해 YOLO 박스 중심을 씁니다 "
+                          "(조명·그림자, HSV 설정 확인 권장).")
+                else:
+                    print(f"[YOLO] {yinfo[0]} (신뢰도 {yinfo[1]:.2f}) 탐지, 박스 안 HSV로 중심 보정 (YOLO 박스 중심과 {yinfo[2]*1000:.1f} mm 차이)")
+        else:
+            print("[OBSERVE] 팔을 접은 채로 HSV로 큐브 위치를 확인합니다 (--no-yolo 점검 모드) ...")
+            cube_xy0, ref_area = _observe(OBSERVE_TIMEOUT_S)
         if cube_xy0 is None:
             if not stop_flag:
                 print(f"[ABORT] {OBSERVE_TIMEOUT_S:.0f}초 동안 큐브를 안정적으로 찾지 못했습니다. "
-                      "HSV 설정(test_camera_and_detector.py), 조명, 큐브 위치(작업 영역 안)를 확인하세요.")
+                      + ("YOLO 신뢰도(test_camera_and_detector.py --detector yolo), 조명, 큐브 위치(시작 구역 안)를 확인하세요."
+                         if yolo is not None else "HSV 설정(test_camera_and_detector.py), 조명, 큐브 위치(작업 영역 안)를 확인하세요."))
             return
         last_valid_xy = cube_xy0.copy()
-        print(f"[OBSERVE] 큐브 ({cube_xy0[0]*1000:.1f}, {cube_xy0[1]*1000:+.1f}) mm, 면적 {ref_area:.0f} px 확정")
+        print(f"[OBSERVE] 큐브 ({cube_xy0[0]*1000:.1f}, {cube_xy0[1]*1000:+.1f}) mm, 면적 {ref_area:.0f} px 확정"
+              + ((" (YOLO 박스 중심)" if by_yolo else " (YOLO 탐지 + 박스 안 HSV 보정)") if yolo is not None else " (HSV, 점검 모드)"))
+        if by_yolo:
+            print("[YOLO] 쥐기 전까지 이 위치를 쓰고 (준비 자세에서 HSV가 같은 큐브를 다시 찾으면 HSV로 갱신), 쥔 뒤에는 집게 FK로 추적합니다.")
+
+        # 1-1) 오른쪽(-y) 가장자리 큐브: 장면을 어깨 회전축 중심으로 더 돌려 정책에는 큐브가 덜 가장자리에 있는 것처럼 보여 준다.
+        #      큐브·목표는 실제 위치를 유지한 채 정책 좌표만 바꾸고, 관절 각도도 같은 회전만큼 다시 계산한다 (shoulder_pan만 바뀜).
+        edge_vr = edge_rotation_rad(cube_xy0, float(getattr(args, "edge_rot_target_y_mm", EDGE_ROT_TARGET_Y_M * 1000.0)) * 1e-3,
+                                    np.deg2rad(max(0.0, float(getattr(args, "edge_rot_max_deg", np.degrees(EDGE_ROT_MAX_RAD))))))
+        if edge_vr > 0.0:
+            alpha0 = ctrl.board_alpha
+            cube_real = ctrl.from_virtual_xy(cube_xy0)
+            goal_real = ctrl.from_virtual_xy(ctrl.goal_center[:2])
+            q_home0, latest_q0 = q_home.copy(), latest_q.copy()
+            ctrl.set_board_alignment(alpha0 + edge_vr)
+            # 정책 관절 = 실제 관절 - real_minus_sim 이므로 shoulder_pan의 정책 각도는 edge_vr만큼 줄어든다
+            q_home[0] -= edge_vr
+            latest_q = latest_q.copy()
+            latest_q[0] -= edge_vr
+            path_e, kind_e, zmin_e = plan_unfold(q_home, ready_q, ctrl.kin, ctrl.hz)
+            if zmin_e < UNFOLD_ABORT_Z_M:
+                ctrl.set_board_alignment(alpha0)
+                q_home, latest_q = q_home0, latest_q0
+                print(f"[EDGE] 회전한 펴기 경로가 큐브 구역에서 너무 낮아({zmin_e*1000:.0f} mm) 가장자리 보정을 하지 않습니다.")
+                edge_vr = 0.0
+            else:
+                unfold_path, unfold_kind, unfold_zmin = path_e, kind_e, zmin_e
+                cube_xy0 = ctrl.to_virtual_xy(cube_real)
+                last_valid_xy = cube_xy0.copy()
+                ctrl.goal_center[:2] = ctrl.to_virtual_xy(goal_real)
+                print(f"[EDGE] 큐브가 오른쪽 가장자리에 있어 장면을 {np.degrees(edge_vr):+.2f} deg 더 돌립니다: 정책 좌표 큐브 "
+                      f"({cube_xy0[0]*1000:.1f}, {cube_xy0[1]*1000:+.1f}) mm, 목표 ({ctrl.goal_center[0]*1000:.1f}, "
+                      f"{ctrl.goal_center[1]*1000:+.1f}) mm (끄려면 --edge-rot-max-deg 0)")
 
         # 2) 준비 자세로 펴기
         if dry_run:
@@ -619,8 +876,14 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
 
         # 3) RL 추론
         ctrl.reset_state(latest_q.copy())
-        print(f"[START] V4 48D RL loop ({'DRY-RUN' if dry_run else 'LIVE ROS2'} | 20 Hz | {run_dur:.1f}s | detector={args.detector}) ...")
         t_policy = time.monotonic()
+        # 규정 시간은 시작 신호(Enter)부터 잰다: 확인·펴기에 쓴 시간을 빼고 남은 시간만 정책을 돌린다 (드라이런은 정책 시작부터)
+        t_deadline = (t_policy + run_dur) if dry_run else (t_start + run_dur)
+        print(f"[START] V4 48D RL loop ({'DRY-RUN' if dry_run else 'LIVE ROS2'} | 20 Hz | 정책 {max(0.0, t_deadline - t_policy):.1f}s"
+              f"{'' if dry_run else f' (시작 신호부터 {run_dur:.0f}s까지)'} | detector={args.detector}"
+              f"{' + YOLO 추적' if yolo_track else ''}) ...")
+        if yolo_track and yt_sync_every <= 0:
+            threading.Thread(target=_yolo_track_worker, daemon=True).start()
         step_idx = 0
         hold_steps = 0
         release_steps = 0
@@ -629,10 +892,11 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         hold_enter_steps = max(1, int(round(HOLD_ENTER_S * ctrl.hz)))
         hold_state["on"] = False
         q_cmd_prev = latest_q.copy()
-        while not stop_flag and (time.monotonic() - t_policy) < run_dur:
+        yolo_ref = [] if by_yolo else None
+        while not stop_flag and time.monotonic() < t_deadline:
             t_loop = time.monotonic()
             rclpy.spin_once(node, timeout_sec=0.005)
-            bgr, det = _grab()
+            bgr, det = _grab_track() if yolo_track else _grab()
             det_used = False
             # 쥔 큐브 추적: 닫는 명령인데 턱이 큐브에 막혀 멈춰 있으면 쥔 것으로 보고, 큐브 위치를 집게 FK로 계산한다
             q_h = latest_q.copy()
@@ -644,6 +908,8 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
                 hold_cnt = hold_cnt + 1 if (blocked and near) else 0
                 if hold_cnt >= hold_enter_steps:
                     hold_state["on"] = True
+                    hold_state["jaw_ref"] = jaw
+                    hold_state["c_firm"] = c_hold.copy()
                     print(f"[HOLD] 큐브를 쥐었습니다 (턱 {jaw:.2f} rad, t={time.monotonic() - t_policy:.1f}s). "
                           "놓을 때까지 큐브 위치를 집게 FK로 추적합니다.", flush=True)
             elif jaw < HOLD_JAW_MIN_RAD or jaw > JAW_HOLD_RAD:
@@ -652,16 +918,35 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
                 why = "턱이 끝까지 닫힘 = 큐브가 빠짐" if jaw < HOLD_JAW_MIN_RAD else "턱이 열림 = 놓음"
                 print(f"[HOLD] 해제 ({why}, 턱 {jaw:.2f} rad, t={time.monotonic() - t_policy:.1f}s). 카메라 검출로 돌아갑니다.", flush=True)
             if hold_state["on"]:
-                last_valid_xy = xy_hold.copy()
+                if jaw <= hold_state["jaw_ref"] + HOLD_FIRM_RAD:  # 아직 꽉 쥔 상태: 집게 FK를 따라감
+                    hold_state["jaw_ref"] = min(hold_state["jaw_ref"], jaw)
+                    hold_state["c_firm"] = c_hold.copy()
+                    last_valid_xy = xy_hold.copy()
+                else:  # 턱이 열리기 시작함 = 놓음: 큐브는 그 자리 아래 작업판에 떨어지므로 시차 없는 위치에 고정
+                    last_valid_xy = hold_state["c_firm"][:2].copy()
             elif det is not None and det.valid:
                 xy_v = ctrl.to_virtual_xy(det.xy_m)
+                if yolo_ref is not None and np.linalg.norm(xy_v - last_valid_xy) < YOLO_MATCH_M:
+                    yolo_ref.append(float(det.area_px))
+                    ref_area = max(yolo_ref)  # 모으는 즉시 기준으로 써서 HSV 갱신을 바로 시작한다
                 # 팔에 일부 가린 검출은 중심이 밀리므로 (12-08 실물 10~25 mm) 쥐지 않은 동안에는 항상 면적으로 거른다
                 if det.area_px >= AREA_GATE_RATIO * ref_area and np.linalg.norm(xy_v - last_valid_xy) < 0.08:
                     last_valid_xy = xy_v.copy()
                     det_used = True
 
+            if yolo_ref is not None and time.monotonic() - t_policy >= YOLO_REF_S:
+                if yolo_ref:
+                    print(f"[YOLO] 준비 자세에서 HSV가 큐브를 다시 찾았습니다 ({len(yolo_ref)}장, 면적 기준 {ref_area:.0f} px). 이제 HSV로 위치를 갱신합니다.", flush=True)
+                else:
+                    print("[YOLO] 준비 자세에서도 HSV가 큐브를 찾지 못해, 쥘 때까지 YOLO로 확정한 위치를 씁니다.", flush=True)
+                yolo_ref = None
+
             q_cmd, _ = ctrl.step(latest_q, latest_qd, last_valid_xy, dt=dt)
             q_cmd_prev = q_cmd.copy()
+            if hold_state["on"] and not args.no_grip_cap:
+                # 쥔 동안에는 집게를 실제 턱 각도보다 GRIP_SQUEEZE_MAX_RAD 이상 더 닫으라고 하지 않는다 (서보 과부하 방지)
+                q_cmd = q_cmd.copy()
+                q_cmd[5] = max(float(q_cmd[5]), float(latest_q[5]) - GRIP_SQUEEZE_MAX_RAD)
             _publish(q_cmd)
             loop_ms = (time.monotonic() - t_loop) * 1000.0
             if step_idx % 10 == 0:
@@ -677,11 +962,13 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
             # 시뮬 성공 판정과 같은 흐름: 집기(턱 닫힘) -> 목표 안에서 턱 열림이 SUCCESS_HOLD_S 동안 유지
             hold_steps = hold_steps + 1 if latest_q[5] < JAW_HOLD_RAD else 0
             was_holding = was_holding or hold_steps >= int(0.5 * ctrl.hz)
-            in_goal = bool(np.all(np.abs(last_valid_xy - ctrl.goal_center[:2]) <= ctrl.goal_half_width))
+            # 가장자리 보정으로 장면을 돌렸으면 목표 상자 축도 같이 돌아가 있으므로 되돌려서 판정한다
+            d_goal = _rot2(-edge_vr) @ (last_valid_xy - ctrl.goal_center[:2])
+            in_goal = bool(np.all(np.abs(d_goal) <= ctrl.goal_half_width))
             release_steps = release_steps + 1 if (was_holding and in_goal and latest_q[5] >= RELEASE_MIN_JAW_RAD) else 0
             if not args.no_success_stop and release_steps >= int(SUCCESS_HOLD_S * ctrl.hz):
                 print(f"[SUCCESS] 큐브가 목표 안 ({last_valid_xy[0]*1000:.1f}, {last_valid_xy[1]*1000:+.1f}) mm에 놓였습니다 "
-                      f"(t={time.monotonic() - t_policy:.1f}s). 정책을 멈춥니다.")
+                      f"(정책 {time.monotonic() - t_policy:.1f}s, 시작부터 {time.monotonic() - t_start:.1f}s; 규정은 시작 신호부터 30초 안에 놓고 2초 유지). 정책을 멈춥니다.")
                 break
             rem = dt - (time.monotonic() - t_loop)
             if rem > 0:
@@ -702,6 +989,7 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
             print(f"[RETURN] 집게를 들어 올린 뒤 접힌 시작 자세로 돌아갑니다 ({len(back)*dt:.1f}s, 중단: Ctrl+C) ...")
             _run_path(back, "return")
     finally:
+        yt_stop.set()
         cam.release()
         if vid_writer is not None:
             vid_writer.release()
@@ -729,6 +1017,16 @@ def main() -> None:
     p.add_argument("--yolo-model", type=Path, default=KIT / "models/vision_pose_best.pt")
     p.add_argument("--yolo-class", type=int, default=0, help="0=cube1, 1=cube2")
     p.add_argument("--yolo-conf", type=float, default=0.35)
+    p.add_argument("--no-grip-cap", action="store_true",
+                   help="Do not limit gripper squeeze while holding (policy gripper command passed through unchanged)")
+    p.add_argument("--yolo-check", action="store_true",
+                   help="(v9부터 기본 동작이라 효과 없음, 예전 명령 호환용) 처음 큐브 탐지는 항상 YOLO로 한다")
+    p.add_argument("--yolo-track", action="store_true",
+                   help="정책 동안에도 YOLO 큐브 박스 안에서만 HSV로 위치를 갱신한다 (YOLO는 별도 스레드, 0.5초보다 오래된 박스는 쓰지 않음)")
+    p.add_argument("--yolo-track-sync-every", type=int, default=0,
+                   help="점검용: 0보다 크면 YOLO 추적을 스레드 대신 N장마다 제어 루프 안에서 돌린다")
+    p.add_argument("--no-yolo", action="store_true",
+                   help="점검용: YOLO 없이 HSV만으로 처음 큐브를 찾는다 (과제 공지상 시험에서는 사용 금지)")
     p.add_argument("--camera", default="csi", help="'csi' (Lab 410 default), '0' (USB), or '/top_cam' (ROS2)")
     p.add_argument("--flip-method", type=int, default=2, help="CSI nvvidconv flip-method (Lab 410 top camera needs 2 = 180 deg)")
     p.add_argument("--duration", type=float, default=30.0)
@@ -738,6 +1036,14 @@ def main() -> None:
     p.add_argument("--show", action="store_true", help="Show live OpenCV window during run")
     p.add_argument("--no-record", action="store_true", help="Disable automatic MP4 & CSV logging in logs/")
     p.add_argument("--no-board-align", action="store_true", help="Disable the board-yaw virtual shoulder_pan alignment")
+    p.add_argument("--ee-z-max-mm", type=float, default=EE_CMD_Z_MAX_M * 1000.0,
+                   help="정책 EE 명령 높이 상한 mm (0이면 끔; 기본 90)")
+    p.add_argument("--aim-offset-mm", type=float, nargs=2, default=list(AIM_OFFSET_MM), metavar=("DX", "DY"),
+                   help="정책에 보여 줄 목표를 이만큼 옮긴다 (정책 좌표 mm, 놓는 위치 편향 보정; 0 0이면 끔)")
+    p.add_argument("--edge-rot-max-deg", type=float, default=float(np.degrees(EDGE_ROT_MAX_RAD)),
+                   help="오른쪽(-y) 가장자리 큐브 가상 회전 최대 각도 deg (0이면 끔; 기본 2.58)")
+    p.add_argument("--edge-rot-target-y-mm", type=float, default=EDGE_ROT_TARGET_Y_M * 1000.0,
+                   help="가장자리 보정 후 정책에 보일 큐브 y mm (기본 -40)")
     args = p.parse_args()
 
     ctrl = PolicyController(args.bundle)

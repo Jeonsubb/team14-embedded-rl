@@ -17,6 +17,6 @@
     0.025,
     0.025
   ],
-  "max_export_diff": 5.260109901428223e-06,
-  "source_model": "runs/v4_pos_g3b_cur/ckpt_400000.zip"
+  "max_export_diff": 3.933906555175781e-06,
+  "source_model": "emb_tp_v4_realft/runs/v4_realft_zpp7/ckpt_150000.zip"
 }
