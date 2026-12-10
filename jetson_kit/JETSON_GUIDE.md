@@ -1,7 +1,7 @@
 # Lab 410 Jetson 실물 로봇팔 실행 가이드 (V4 — 48D Pure NumPy RL)
 
 > **이 문서만 위에서 아래로 명령어를 복사·붙여넣기하면**
-> 압축 해제 → 환경 점검 → 서보 영점 확인 → 카메라/검출기 확인 → 60초 5점 보정 → 토크 OFF 드라이런 → 실물 로봇팔 구동 → 실행 영상/CSV 확인까지 한 번에 완료할 수 있습니다.
+> 키트 받기 → 환경 점검 → 서보 영점 확인 → 카메라/검출기 확인 → 60초 5점 보정 → 토크 OFF 드라이런 → 실물 로봇팔 구동 → 실행 영상/CSV 확인까지 한 번에 완료할 수 있습니다.
 >
 > - **학습된 정책**: V4 100% 순수 Scratch 비대칭 SAC (48D 실기 센서 Actor만 포함, `PyTorch / MuJoCo / SB3` 없이 NumPy만으로 `~0.5 ms/step` 실행)
 > - **하드웨어 안전**: 차분한 서보 속도 (`[0.20, 0.20, 0.20, 0.28, 0.35, 0.48] rad/s`, 공식 `week10` 한계의 57~80%) + `wrist_roll ∈ [+1.04, +2.19]` 3중 클램프 (Lab 410 실측: 음수 roll은 손목 카메라 선을 감으므로 금지, `joints.yaml`도 `[0.05, 2.90]` 밖 명령을 거부) + `colcon build` 불필요 독립 서보 노드 내장!
@@ -57,15 +57,21 @@
 
 ---
 
-## Step 0. 키트 복사 및 압축 해제 (Jetson 터미널)
-
-USB 또는 `scp`로 `emb_tp_v4_pos_preview.zip`을 Jetson 홈 폴더(`~`)로 옮긴 뒤 아래 명령을 실행하세요.
+## Step 0. GitHub에서 키트 받기 (Jetson 터미널)
 
 ```bash
 cd ~
-unzip -o emb_tp_v4_pos_preview.zip
-cd ~/emb_tp_v4_pos_preview
+git clone -b donghun https://github.com/Jeonsubb/team14-embedded-rl.git
+cd ~/team14-embedded-rl/jetson_kit
 ls -la
+```
+
+이미 clone한 적이 있으면 최신 커밋만 받습니다.
+
+```bash
+cd ~/team14-embedded-rl
+git pull
+cd jetson_kit
 ```
 
 **정상 출력 확인**: `JETSON_GUIDE.md`, `arm_io_node.py`, `jetson_runner.py`, `calibrate_arm_camera.py`, `config/`, `models/`가 보이면 성공입니다.
@@ -78,7 +84,7 @@ ls -la
 
 - **방법 A — YOLO 환경 (실물 구동·드라이런에 필수)**: 실습실 `week7/week9`에서 만든 `~/week7/.venv`를 씁니다. v9 실행기는 처음 큐브 탐지를 YOLO로 하므로, 이 환경이 아니면 `[ABORT] YOLO를 불러오지 못했습니다`를 출력하고 실행하지 않습니다.
   ```bash
-  cd ~/emb_tp_v4_pos_preview
+  cd ~/team14-embedded-rl/jetson_kit
   source ~/ros2_base/install/setup.bash
   source ~/week7/.venv/bin/activate
   export PYTHONDONTWRITEBYTECODE=1
@@ -86,7 +92,7 @@ ls -la
   *(만약 `~/week7/.venv`가 없으면, `week9` 공식 실습대로 시스템 OpenCV·NVIDIA torch를 보존하는 `--system-site-packages` venv를 만든 뒤 `pip install --no-deps ultralytics==8.3.253`만 설치하세요.)*
 - **방법 B — YOLO 없이 (HSV 튜닝·보정 같은 점검 단계에서만)**:
   ```bash
-  cd ~/emb_tp_v4_pos_preview
+  cd ~/team14-embedded-rl/jetson_kit
   source ~/ros2_base/install/setup.bash
   export PYTHONDONTWRITEBYTECODE=1
   ```
@@ -119,7 +125,7 @@ python3 check_jetson_env.py
 
 ### 터미널 1 — 서보 드라이버 노드 실행 (항상 켜 둠)
 ```bash
-cd ~/emb_tp_v4_pos_preview
+cd ~/team14-embedded-rl/jetson_kit
 source ~/ros2_base/install/setup.bash
 python3 arm_io_node.py --joints config/joints.yaml
 ```
@@ -130,7 +136,7 @@ python3 arm_io_node.py --joints config/joints.yaml
 ### 터미널 2 — 토크 OFF 상태에서 관절 영점·방향 확인
 새 터미널을 열고 아래를 실행합니다.
 ```bash
-cd ~/emb_tp_v4_pos_preview
+cd ~/team14-embedded-rl/jetson_kit
 source ~/ros2_base/install/setup.bash
 python3 check_zero_pose.py
 ```
@@ -151,7 +157,7 @@ python3 check_zero_pose.py
 
 ### 3-1. OpenCV 색상 검출 확인 + 10초 HSV 슬라이더 튜닝 (가장 추천!)
 ```bash
-cd ~/emb_tp_v4_pos_preview
+cd ~/team14-embedded-rl/jetson_kit
 source ~/ros2_base/install/setup.bash
 python3 test_camera_and_detector.py --camera csi --detector opencv --tune-hsv --save-hsv config/hsv_active.yaml
 ```
@@ -188,7 +194,7 @@ python3 test_camera_and_detector.py --camera csi --detector hybrid --yolo-class 
 
 터미널 2에서 아래를 실행합니다 (실행 시 자동으로 토크 OFF를 확인합니다):
 ```bash
-cd ~/emb_tp_v4_pos_preview
+cd ~/team14-embedded-rl/jetson_kit
 source ~/ros2_base/install/setup.bash
 python3 calibrate_arm_camera.py --camera csi --detector opencv --hsv-config config/hsv_active.yaml --out homography.json
 ```
@@ -232,7 +238,7 @@ python3 test_camera_and_detector.py --camera csi --detector opencv --hsv-config 
 로봇 토크를 켜기 전에, 실제 카메라 + ROS 2 + V4 48D 추론 루프가 **명령을 로봇에 보내지 않고** 정상 작동하는지 10초만 확인합니다.
 
 ```bash
-cd ~/emb_tp_v4_pos_preview
+cd ~/team14-embedded-rl/jetson_kit
 source ~/ros2_base/install/setup.bash
 source ~/week7/.venv/bin/activate
 python3 jetson_runner.py --dry-run --camera csi --detector opencv --hsv-config config/hsv_active.yaml --homography homography.json
@@ -318,7 +324,7 @@ ros2 service call /robot/set_torque std_srvs/srv/SetBool "{data: false}"
 매 실행마다 `logs/` 폴더에 **실시간 주석 영상(`.mp4`)**과 **20 Hz 텔레메트리 로그(`.csv`)**가 자동 저장됩니다!
 
 ```bash
-ls -lh ~/emb_tp_v4_pos_preview/logs/
+ls -lh ~/team14-embedded-rl/jetson_kit/logs/
 ```
 - `logs/trial_YYYYMMDD_HHMMSS.mp4`: 상단 카메라 실시간 영상 + `t`, 검출된 `cube_xy`, `ee_xyz`, `jaw` 오버레이, 목표 영역(분홍 `GOAL` 사각형), 쥔 큐브의 FK 위치(하늘색 원) (보고서·발표 증빙용!)
 - `logs/trial_YYYYMMDD_HHMMSS.csv`: 매 스텝 시간, 단계(`observe`/`yolo`/`unfold`/`policy`/`return`; `yolo` 단계 프레임에는 영상에 YOLO 상자가 노란색(채택)·회색(무시)으로 그려짐), 검출 성공 여부와 면적, 위치 갱신에 쓴 검출인지(`det_used`), `cube_xy`, `ee_xyz`, 실제 관절각 `q0~q5`, 명령 관절각 `cmd0~cmd5`, 루프 지연 시간(`ms`), 큐브를 쥔 상태로 판단했는지(`hold`)
