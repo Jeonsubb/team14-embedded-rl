@@ -1,0 +1,38 @@
+# V4 Calm physical speed (57-80% of week10/joints.yaml) + clean scratch reachability & strict joint safety
+joint_names: [shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll, gripper]
+
+# Conservative software joint limits strictly within robot.xml & week10/joints.yaml (prevents wrist_roll over-rotation!)
+# wrist_roll uses the POSITIVE horizontal-jaw branch (+1.62 rad). Lab 410 (2026-12-08): the real wrist camera cable
+# is only safe for wrist_roll in [+0.04, +2.90] rad; commanding a negative roll (old -1.52 branch) spins the wrist
+# 180 deg and winds the camera cable. [1.04, 2.19] = old [-2.10, -0.95] + pi (same normalized observation).
+joint_low_rad:  [-0.55, -0.75, -0.45, -1.30, 1.04, 0.02]
+joint_high_rad: [ 0.55,  1.10,  1.50,  0.45, 2.19, 0.72]
+
+# Ready pose: open empty gripper hovering cleanly above start region (~pitch 40 deg)
+ready_rad: [0.00, -0.45, 0.98, 0.08, 1.62, 0.65]
+
+# Real-robot encoder reading minus simulation joint angle (applied only on the Jetson).
+# Lab 410: gripper fully closed reads -0.0245 (sim -0.1745), firm cube grip reads ~0.30 (sim contact 0.13-0.15).
+real_minus_sim_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.15]
+
+# Calm servo speed limits (rad/s) — 57-80% of official week10/joints.yaml [0.35, 0.35, 0.35, 0.45, 0.55, 0.60]
+# Ensures calm 10-14s real-world execution with reduced inertia & side-sweeping
+max_velocity_rad_s: [0.20, 0.20, 0.20, 0.28, 0.35, 0.48]
+
+# Policy control rate: 20 Hz (matches week10 publish_hz=20 Hz & week12 frame_skip=25)
+policy_hz: 20.0
+physics_dt: 0.002
+
+# Candidate B: EE Delta + 5-DOF IK action scales (physical speed strictly capped by max_velocity_rad_s above)
+ee_delta_xyz_m: [0.0060, 0.0060, 0.0060]
+ee_delta_pitch_rad: 0.040
+ee_delta_grip_rad: 0.06
+ee_ws_low:  [0.210, -0.110, 0.0095]  # 0/81 floor collisions (+4.5mm floor margin), deep pocket reachable
+ee_ws_high: [0.425,  0.110, 0.145]
+ee_pitch_low_rad: 0.52               # ~30 deg (free policy control within verified full-workspace IK bounds)
+ee_pitch_high_rad: 0.88              # ~50.4 deg (100% IK reachable at goal without dead zone)
+ee_max_lead_m: 0.020                 # crisp tracking without windup or starving scratch exploration
+
+# Candidate A: Joint Delta action scales (per 20 Hz step)
+joint_delta_rad: [0.014, 0.014, 0.014, 0.019, 0.022, 0.050]
+joint_max_lead_rad: 0.08

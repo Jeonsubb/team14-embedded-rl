@@ -1,0 +1,22 @@
+{
+  "algo": "sac",
+  "asymmetric": true,
+  "action_mode": "ee_delta",
+  "obs_dim": 48,
+  "act_dim": 5,
+  "grip_range_rad": [
+    0.04,
+    0.68
+  ],
+  "goal_center_m": [
+    0.39,
+    0.0,
+    -0.0048495945
+  ],
+  "goal_half_width_m": [
+    0.025,
+    0.025
+  ],
+  "max_export_diff": 3.933906555175781e-06,
+  "source_model": "emb_tp_v4_realft/runs/v4_realft_zpp7/ckpt_150000.zip"
+}
