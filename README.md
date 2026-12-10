@@ -6,7 +6,7 @@ MuJoCo 시뮬레이터에서 무작위 위치에 놓인 25 mm 큐브 하나를 �
 
 ## 현재 저장소 내용
 
-`main`에는 정책 함수만 올려 두었다. 환경, 학습, 평가 코드는 각자 브랜치에서 작업한 뒤 순서대로 추가한다. `donghun` 브랜치에는 현재 실물 모델(zpp7 150k)을 학습하고 평가하는 데 쓴 코드 전체가 있다. `src/`는 팀 키트(`emb_tp_v4_team_kit`)에 실물 맞춤 이어 학습용 수정을 더한 버전이다. 팀 키트와 다른 파일은 `env.py`, `reward.py`, `train.py`, `kinematics.py`이고, 나머지는 같다.
+`main`에는 현재 실물 후보 모델(v11 키트, zpp7 150k)을 학습하고 평가하고 Jetson에 배포하는 데 쓴 코드 전체가 있다. 2026-12-10에 `donghun` 브랜치에서 병합했다. 각자 브랜치에서 개선한 내용은 PR로 `main`에 병합한다. Jetson 키트는 `donghun` 브랜치에서 먼저 갱신하므로, Jetson에서는 `JETSON_GUIDE.md`대로 `donghun` 브랜치를 clone한다. `src/`는 팀 키트(`emb_tp_v4_team_kit`)에 실물 맞춤 이어 학습용 수정을 더한 버전이다. 팀 키트와 다른 파일은 `env.py`, `reward.py`, `train.py`, `kinematics.py`이고, 나머지는 같다.
 
 | 경로 | 설명 |
 |---|---|
