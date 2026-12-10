@@ -99,6 +99,13 @@ RELEASE_MIN_JAW_RAD = 0.45  # task.yaml release_min_jaw_rad (시뮬 성공 판�
 # 집게가 큐브 위에 머무는 동안 위 카메라가 큐브를 가려 위치를 갱신할 수 없고 (실물 075512도 면적 30% 미만), 시뮬 하네스에서
 # 정책이 큐브를 다시 집으러 감 (2초: 10회 중 2~3회 성공, 1초: 5~6회. 순수 시뮬은 가림이 없어 다시 집지 않음)
 SUCCESS_HOLD_S = 1.0
+# 조교 답변(12-10 Q5): 성공은 큐브 밑면 전체가 목표 안에 2초 이상 있어야 한다. 실행기는 큐브의 회전(yaw)을 모르므로, 정지 판정에
+# 쓰는 목표 상자를 이만큼 줄일 수 있다 (12.5 mm = 큐브 반폭, 큐브가 목표 축과 나란할 때 밑면 전체가 들어가는 중심 범위). 줄이면
+# 중심만 들어가고 밑면이 걸친 경우에 멈추지 않고 정책을 이어 간다. 기본값 0인 이유 (zpp7 150k, 12-10): 시뮬 참값 위치로는 12.5 mm가
+# 240회 중 215 -> 223으로 좋았지만, 놓을 때 큐브 위치를 집게 FK로 추정하는 하네스에서는 추정이 x로 약 2 mm 어긋나 이미 성공한
+# 큐브를 다시 건드리는 경우가 생겨 37 -> 36/40, 10 mm는 시뮬·하네스 모두 0과 같았다. 정책이 이어 가도 다시 놓은 자리가 여전히
+# 걸치는 경우가 많았다.
+SUCCESS_SHRINK_M = 0.0
 
 # ---- 쥔 큐브 위치 추적 (12-08 실물 시험: 옮기는 동안 손목이 큐브를 가려 위치가 멈추거나 일부만 보여 10~25 mm 밀리면,
 # 정책이 '놓쳤다'고 보고 집게를 풀거나 공중에서 열었다) ----
@@ -632,7 +639,8 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
             return None, None
         return bgr, detector.detect(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
 
-    yolo_track = bool(getattr(args, "yolo_track", False)) and yolo is not None
+    # 조교 답변(12-10 Q8): 정책 중 HSV 탐색도 YOLO 박스 안으로 제한해야 한다 -> YOLO를 불러왔으면 항상 YOLO 추적 (--yolo-track은 예전 명령 호환용)
+    yolo_track = yolo is not None
     yt_sync_every = int(getattr(args, "yolo_track_sync_every", 0) or 0)
     yt = {"cubes": [], "t": -1.0e9, "frame": None, "t_frame": 0.0, "n": 0, "k": 0}
     yt_lock = threading.Lock()
@@ -716,8 +724,8 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
             t_loop = time.monotonic()
             _publish_raw(q)
             rclpy.spin_once(node, timeout_sec=0.002)
-            bgr, det = _grab()
-            _log(phase, bgr, det, False, q, (time.monotonic() - t_loop) * 1000.0)
+            ok_f, bgr = cam.read()  # 펴기·복귀 중에는 큐브를 검출하지 않고 영상만 기록한다
+            _log(phase, bgr if ok_f else None, None, False, q, (time.monotonic() - t_loop) * 1000.0)
             rem = dt - (time.monotonic() - t_loop)
             if rem > 0:
                 time.sleep(rem)
@@ -838,33 +846,11 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
             print("[YOLO] 쥐기 전까지 이 위치를 쓰고 (준비 자세에서 HSV가 같은 큐브를 다시 찾으면 HSV로 갱신), 쥔 뒤에는 집게 FK로 추적합니다.")
 
         # 1-1) 오른쪽(-y) 가장자리 큐브: 장면을 어깨 회전축 중심으로 더 돌려 정책에는 큐브가 덜 가장자리에 있는 것처럼 보여 준다.
-        #      큐브·목표는 실제 위치를 유지한 채 정책 좌표만 바꾸고, 관절 각도도 같은 회전만큼 다시 계산한다 (shoulder_pan만 바뀜).
+        #      조교 답변(12-10): 검출한 큐브 위치에 따라 준비 자세나 펴는 경로를 바꾸면 부정행위다. 그래서 회전각만 여기서 정하고,
+        #      펴기는 항상 같은 실제 경로로 한 뒤 정책 좌표 변환으로만 적용한다 (정책이 보는 시작 shoulder_pan = 준비 자세 - 회전각).
+        alpha_base = ctrl.board_alpha
         edge_vr = edge_rotation_rad(cube_xy0, float(getattr(args, "edge_rot_target_y_mm", EDGE_ROT_TARGET_Y_M * 1000.0)) * 1e-3,
                                     np.deg2rad(max(0.0, float(getattr(args, "edge_rot_max_deg", np.degrees(EDGE_ROT_MAX_RAD))))))
-        if edge_vr > 0.0:
-            alpha0 = ctrl.board_alpha
-            cube_real = ctrl.from_virtual_xy(cube_xy0)
-            goal_real = ctrl.from_virtual_xy(ctrl.goal_center[:2])
-            q_home0, latest_q0 = q_home.copy(), latest_q.copy()
-            ctrl.set_board_alignment(alpha0 + edge_vr)
-            # 정책 관절 = 실제 관절 - real_minus_sim 이므로 shoulder_pan의 정책 각도는 edge_vr만큼 줄어든다
-            q_home[0] -= edge_vr
-            latest_q = latest_q.copy()
-            latest_q[0] -= edge_vr
-            path_e, kind_e, zmin_e = plan_unfold(q_home, ready_q, ctrl.kin, ctrl.hz)
-            if zmin_e < UNFOLD_ABORT_Z_M:
-                ctrl.set_board_alignment(alpha0)
-                q_home, latest_q = q_home0, latest_q0
-                print(f"[EDGE] 회전한 펴기 경로가 큐브 구역에서 너무 낮아({zmin_e*1000:.0f} mm) 가장자리 보정을 하지 않습니다.")
-                edge_vr = 0.0
-            else:
-                unfold_path, unfold_kind, unfold_zmin = path_e, kind_e, zmin_e
-                cube_xy0 = ctrl.to_virtual_xy(cube_real)
-                last_valid_xy = cube_xy0.copy()
-                ctrl.goal_center[:2] = ctrl.to_virtual_xy(goal_real)
-                print(f"[EDGE] 큐브가 오른쪽 가장자리에 있어 장면을 {np.degrees(edge_vr):+.2f} deg 더 돌립니다: 정책 좌표 큐브 "
-                      f"({cube_xy0[0]*1000:.1f}, {cube_xy0[1]*1000:+.1f}) mm, 목표 ({ctrl.goal_center[0]*1000:.1f}, "
-                      f"{ctrl.goal_center[1]*1000:+.1f}) mm (끄려면 --edge-rot-max-deg 0)")
 
         # 2) 준비 자세로 펴기
         if dry_run:
@@ -873,6 +859,21 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
             print(f"[UNFOLD] 준비 자세로 펴는 중 ({len(unfold_path)*dt:.1f}s) ...")
             if not _run_path(unfold_path, "unfold"):
                 return
+
+        # 2-1) 가장자리 회전 적용 (좌표 변환만: 큐브·목표는 실제 위치 그대로, 정책 좌표와 shoulder_pan 기준만 바뀜)
+        if edge_vr > 0.0:
+            cube_real = ctrl.from_virtual_xy(cube_xy0)
+            goal_real = ctrl.from_virtual_xy(ctrl.goal_center[:2])
+            ctrl.set_board_alignment(alpha_base + edge_vr)
+            # 정책 관절 = 실제 관절 - real_minus_sim 이므로 shoulder_pan의 정책 각도는 edge_vr만큼 줄어든다
+            latest_q = latest_q.copy()
+            latest_q[0] -= edge_vr
+            cube_xy0 = ctrl.to_virtual_xy(cube_real)
+            last_valid_xy = cube_xy0.copy()
+            ctrl.goal_center[:2] = ctrl.to_virtual_xy(goal_real)
+            print(f"[EDGE] 큐브가 오른쪽 가장자리에 있어 정책 좌표를 {np.degrees(edge_vr):+.2f} deg 돌립니다 (준비 자세·펴기 경로는 그대로): 정책 좌표 큐브 "
+                  f"({cube_xy0[0]*1000:.1f}, {cube_xy0[1]*1000:+.1f}) mm, 목표 ({ctrl.goal_center[0]*1000:.1f}, "
+                  f"{ctrl.goal_center[1]*1000:+.1f}) mm (끄려면 --edge-rot-max-deg 0)")
 
         # 3) RL 추론
         ctrl.reset_state(latest_q.copy())
@@ -893,6 +894,7 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         hold_state["on"] = False
         q_cmd_prev = latest_q.copy()
         yolo_ref = [] if by_yolo else None
+        success_shrink = max(0.0, float(getattr(args, "success_shrink_mm", SUCCESS_SHRINK_M * 1000.0))) * 1e-3
         while not stop_flag and time.monotonic() < t_deadline:
             t_loop = time.monotonic()
             rclpy.spin_once(node, timeout_sec=0.005)
@@ -964,7 +966,7 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
             was_holding = was_holding or hold_steps >= int(0.5 * ctrl.hz)
             # 가장자리 보정으로 장면을 돌렸으면 목표 상자 축도 같이 돌아가 있으므로 되돌려서 판정한다
             d_goal = _rot2(-edge_vr) @ (last_valid_xy - ctrl.goal_center[:2])
-            in_goal = bool(np.all(np.abs(d_goal) <= ctrl.goal_half_width))
+            in_goal = bool(np.all(np.abs(d_goal) <= ctrl.goal_half_width - success_shrink))
             release_steps = release_steps + 1 if (was_holding and in_goal and latest_q[5] >= RELEASE_MIN_JAW_RAD) else 0
             if not args.no_success_stop and release_steps >= int(SUCCESS_HOLD_S * ctrl.hz):
                 print(f"[SUCCESS] 큐브가 목표 안 ({last_valid_xy[0]*1000:.1f}, {last_valid_xy[1]*1000:+.1f}) mm에 놓였습니다 "
@@ -977,6 +979,9 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         # 4) 접힌 자세로 복귀 (Ctrl+C로 멈춘 경우에는 움직이지 않음)
         if not dry_run and not stop_flag and not args.no_return_home:
             q_now = latest_q.copy()
+            if edge_vr > 0.0:  # 정책 좌표 회전을 되돌려 펴기와 같은 실제 경로로 돌아간다
+                ctrl.set_board_alignment(alpha_base)
+                q_now[0] += edge_vr
             ee_xyz, ee_app, _, _ = ctrl.kin.fk(q_now[:5])
             pitch = float(np.arcsin(np.clip(-ee_app[2], -1.0, 1.0)))
             up = ee_xyz.copy()
@@ -1022,7 +1027,7 @@ def main() -> None:
     p.add_argument("--yolo-check", action="store_true",
                    help="(v9부터 기본 동작이라 효과 없음, 예전 명령 호환용) 처음 큐브 탐지는 항상 YOLO로 한다")
     p.add_argument("--yolo-track", action="store_true",
-                   help="정책 동안에도 YOLO 큐브 박스 안에서만 HSV로 위치를 갱신한다 (YOLO는 별도 스레드, 0.5초보다 오래된 박스는 쓰지 않음)")
+                   help="(v11부터 기본 동작이라 효과 없음, 예전 명령 호환용) 정책 동안에도 YOLO 큐브 박스 안에서만 HSV로 위치를 갱신한다")
     p.add_argument("--yolo-track-sync-every", type=int, default=0,
                    help="점검용: 0보다 크면 YOLO 추적을 스레드 대신 N장마다 제어 루프 안에서 돌린다")
     p.add_argument("--no-yolo", action="store_true",
@@ -1032,6 +1037,8 @@ def main() -> None:
     p.add_argument("--duration", type=float, default=30.0)
     p.add_argument("--auto-start", action="store_true", help="Skip the Enter confirmation (folded start -> observe cube -> unfold -> RL)")
     p.add_argument("--no-success-stop", action="store_true", help="Keep running the policy for the full --duration even after a detected success")
+    p.add_argument("--success-shrink-mm", type=float, default=SUCCESS_SHRINK_M * 1000.0,
+                   help="성공 정지 판정용 목표 상자를 이만큼 줄인다 mm (밑면 전체가 목표 안인지 보수적으로 판정)")
     p.add_argument("--no-return-home", action="store_true", help="Stay where the policy ended instead of returning to the folded start pose")
     p.add_argument("--show", action="store_true", help="Show live OpenCV window during run")
     p.add_argument("--no-record", action="store_true", help="Disable automatic MP4 & CSV logging in logs/")
