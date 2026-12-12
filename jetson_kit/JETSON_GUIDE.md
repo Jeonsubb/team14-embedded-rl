@@ -1,11 +1,17 @@
 # Lab 410 Jetson 실물 로봇팔 실행 가이드 (V4 — 48D Pure NumPy RL)
 
 > **이 문서만 위에서 아래로 명령어를 복사·붙여넣기하면**
-> 키트 받기 → 환경 점검 → 서보 영점 확인 → 카메라/검출기 확인 → 60초 5점 보정 → 토크 OFF 드라이런 → 실물 로봇팔 구동 → 실행 영상/CSV 확인까지 한 번에 완료할 수 있습니다.
+> 압축 해제 → 환경 점검 → 서보 영점 확인 → 카메라/검출기 확인 → 60초 5점 보정 → 토크 OFF 드라이런 → 실물 로봇팔 구동 → 실행 영상/CSV 확인까지 한 번에 완료할 수 있습니다.
 >
 > - **학습된 정책**: V4 100% 순수 Scratch 비대칭 SAC (48D 실기 센서 Actor만 포함, `PyTorch / MuJoCo / SB3` 없이 NumPy만으로 `~0.5 ms/step` 실행)
 > - **하드웨어 안전**: 차분한 서보 속도 (`[0.20, 0.20, 0.20, 0.28, 0.35, 0.48] rad/s`, 공식 `week10` 한계의 57~80%) + `wrist_roll ∈ [+1.04, +2.19]` 3중 클램프 (Lab 410 실측: 음수 roll은 손목 카메라 선을 감으므로 금지, `joints.yaml`도 `[0.05, 2.90]` 밖 명령을 거부) + `colcon build` 불필요 독립 서보 노드 내장!
 
+> - **v17 (이 폴더, 2026-12-12 저녁, 실물 미시험)**: v16에서 실행기의 관절 속도 제한 주기 한 가지만 바꿨습니다 (정책 가중치·설정·탐지·펴기 경로·가장자리 회전·멈춤 탐색·성공 정지 판정·실행 명령은 v16과 같음). 실물 정책 루프는 약 16 Hz(60 ms)인데 실행기가 관절 속도 상한을 1/20초 기준으로 계산해서, 실물 관절이 control.yaml 속도의 83%로만 움직였습니다. v17 실행기(`--loop-dt hybrid`, 기본)는 큐브가 목표에서 50 mm 밖일 때(접근·나르기) 실제 루프 주기(50~75 ms로 자름)로 계산해 시뮬과 같은 속도로 움직이고, 목표 근처(놓기)는 v16과 같습니다. 속도 상한 값 자체는 그대로입니다. 실물 유사 하네스 688회 합계 671 → 675, 접힌 자세 키트 성공 정지 중앙 20.9 → 18.4초, 접힌 자세 먼 오른쪽 27 → 34/36입니다. 이 키트는 `~/emb_tp_v4_pos_preview_v17` 폴더에 풀리고, 보정 파일은 `cp ~/emb_tp_v4_pos_preview_v16/homography.json ~/emb_tp_v4_pos_preview_v17/`로 가져와 쓰면 됩니다. 결과가 나쁘면 `--loop-dt fixed`(v16과 완전히 같음)를 주거나 v16 폴더로 돌아가면 됩니다. 자세한 평가는 `PREVIEW_README_ko.txt` 맨 위를 보세요.
+> - **v16 (2026-12-11 밤, 실물 미시험)**: v15에서 정책 가중치와 실행기의 성공 정지 판정 한 가지를 바꿨습니다 (설정·탐지·펴기 경로·가장자리 회전·멈춤 탐색·실행 명령은 v15와 같음). 시뮬에서 놓은 큐브가 목표 밖으로 걸친 실패를 따라가 보니, 대부분은 놓는 판단이 아니라 얕게 쥔 큐브(손끝 쪽에 물림)가 나르는 동안 미끄러져 떨어지며 돈 경우였습니다. v16 모델은 v15 행동에 세 가지 규칙(집기 직전 집게 중점을 큐브 쪽 + 7 mm로 당기는 보정을 작업판 전체로, 오른쪽 회복 구역을 가까운 쪽 x 250 mm까지, 큐브 바로 위에 떠서 내려가지 않으면 32 mm까지 내리기)을 더한 선생을 원래 관측만 보고 따라 하도록 증류한 것입니다. 실행기는 큐브 중심 추정이 목표 중앙 16 mm 밖이면(큐브가 목표와 나란해도 밑면이 걸침) 바로 멈추지 않고, 정책이 위로 물러나거나 턱이 3초 열려 있을 때 멈춥니다 (`--stop-mode 1`이면 v15와 같음). 시뮬 격자 1046 → 1063/1120 (멈춤 판정까지 넣으면 1072), 구석 8곳 192회 154 → 175, 접힌 자세 격자 506 → 523/560, 실행기 규칙 공식 251 → 257/260 (멈춤 판정 포함), 하네스 네 구석 33 → 35/36, 공식 시드 0~9 영상 10/10입니다. 이 키트는 `~/emb_tp_v4_pos_preview_v16` 폴더에 풀리고, 보정 파일은 `cp ~/emb_tp_v4_pos_preview_v15/homography.json ~/emb_tp_v4_pos_preview_v16/`로 가져와 쓰면 됩니다. 결과가 나쁘면 v15 폴더로 돌아가면 됩니다. 자세한 평가는 `PREVIEW_README_ko.txt` 맨 위를 보세요.
+> - **v15 (2026-12-11 늦은 밤, 실물 미시험)**: v14에서 정책 가중치만 바꿨습니다 (실행기·설정·실행 명령은 v13·v14와 같음). v14 모델은 먼 오른쪽 가장자리에서 집게 중점이 큐브보다 x로 짧고 안쪽(+y)으로 와서 헛손질하고, 헛손질 뒤에는 높이 상한 90 mm·손목 관절 상한에 걸린 자세로 올라가 멈춘 채 −y 쪽으로 흘러갔습니다 (실물 v11 먼 오른쪽 실패와 같은 모양). v15 모델은 v14 행동에 이 구역에서만 두 가지 규칙(큐브 3 cm 안에서 집게 중점을 큐브 쪽으로 당기는 보정, 열린 채 72 mm 위로 올라가면 큐브 위 55 mm로 되돌리기)을 더한 선생을 원래 관측만 보고 따라 하도록 증류한 것이라, 실행기는 정책 입력을 바꾸지 않습니다. 시뮬 오른쪽 가장자리 집기 240회에서 들지 못한 회차 21 → 8, 실행기 규칙을 넣은 공식 시드 0~259 246 → 251, 시뮬 격자 1029 → 1046/1120, 접힌 자세 격자 493 → 506/560, 하네스 먼 오른쪽 28 → 33/36, 공식 시드 0~9 영상 10/10입니다. 이 키트는 `~/emb_tp_v4_pos_preview_v15` 폴더에 풀리고, 보정 파일은 `cp ~/emb_tp_v4_pos_preview_v14/homography.json ~/emb_tp_v4_pos_preview_v15/`로 가져와 쓰면 됩니다. 결과가 나쁘면 v14 폴더로 돌아가면 됩니다 (가중치만 다름). 자세한 평가는 `PREVIEW_README_ko.txt` 맨 위를 보세요.
+> - **v14 (2026-12-11 밤, 실물 미시험)**: v13에서 정책 가중치만 바꿨습니다 (실행기·설정·실행 명령은 v13과 같음). v13 모델은 목표 안에 들어가기만 하면 바로 놓아서 출발 쪽으로 치우쳐 놓았습니다 (실물 v11 x 평균 약 −6 mm). v14 모델은 목표를 x로 +5 mm 옮기고 옆 방향 오차를 크게 보여 준 선생의 행동을 원래 관측만 보고 따라 하도록 증류한 것이라, 실행기는 정책 입력을 바꾸지 않습니다. 실물 근사 하네스에서 놓은 여유 중앙값이 6.5 → 9.5 mm, 여유 3 mm 미만이 9 → 0회, 네 구석 30 → 35/36, 시뮬 격자 983 → 1029/1120, 공식 시드 0~9 영상 10/10입니다. 이 키트는 `~/emb_tp_v4_pos_preview_v14` 폴더에 풀리고, 보정 파일은 `cp ~/emb_tp_v4_pos_preview_v13/homography.json ~/emb_tp_v4_pos_preview_v14/`로 가져와 쓰면 됩니다. 자세한 평가는 `PREVIEW_README_ko.txt` 맨 위를 보세요.
+> - **v13 (2026-12-11 새벽, 실물 미시험)**: v12에서 실행기의 가장자리 회전 상한 하나만 바꿨습니다. 큐브가 먼 쪽(정책 좌표 x ≥ 315 mm) 오른쪽 가장자리에 있을 때만 정책 좌표 회전 상한을 2.58°에서 4.0°로 키웁니다 (`--edge-rot-far-max-deg`, 기본 4.011). 실물 v11이 0/4였던 먼 오른쪽 끝(작업판 (330, −55~−60) mm)은 시뮬 고정 자리 72회에서 31 → 48로 나아졌고, 공식 시드 0~59·먼 구석·가장자리 결과는 v12와 같았습니다. `--edge-rot-far-max-deg 0`을 붙이면 v12와 똑같이 동작합니다. 정책 가중치와 실행 명령은 v12와 같고, 이 키트는 `~/emb_tp_v4_pos_preview_v13` 폴더에 풀립니다. 보정 파일은 `cp ~/emb_tp_v4_pos_preview/homography.json ~/emb_tp_v4_pos_preview_v13/`로 가져와 쓰면 됩니다. 자세한 평가는 `PREVIEW_README_ko.txt` 맨 위를 보세요.
+> - **v12 (2026-12-11, 실물 미시험)**: v11에서 실행기만 고쳤습니다. ① **관절 상태 대기열**: v11은 `/real/joint_states`를 대기열 10개로 구독하고 루프마다 하나씩만 꺼내서, 정책이 약 0.5초 전 관절값을 보고 있었습니다 (실물 기록에서 측정값이 명령보다 0.65~0.76초 늦음). v12는 대기열을 1로 두어 항상 가장 최근 관절값을 씁니다 (`--js-queue-depth 10`이면 v11과 같음). 실물 유사 하네스에서 성공 정지가 약 20초에서 16초로 빨라지고, 기본 접촉 80회 44 → 77, 단단한 접촉 80회 68 → 70이었습니다. ③ 중력 처짐 보정 옵션 `--sag-comp`도 넣었지만 기본은 끔입니다 (실물 처짐이 예측보다 작으면 집게가 충분히 내려가지 못해 크게 나빠지므로, 새 실물 기록으로 처짐을 다시 재기 전에는 켜지 마세요). ② **멈춤 탐색**: 평소에는 v11과 똑같이 정책의 평균 행동을 쓰고, 집게가 열린 채 팔이 1초 동안 3 mm 안에 머물면(먼 오른쪽 구석에서 정책이 높이 상한·pitch 하한에 막혀 멈추는 경우) 다음 3초 동안만 SAC 정책 분포에서 행동을 뽑습니다. 이때 `[EXPLORE] ...` 줄이 나옵니다. 정책 가중치의 평균 층은 v11과 같고 표준편차 층만 추가했습니다. 실행 명령은 v11과 같습니다. `--js-queue-depth 10 --stall-explore-s 0`을 붙이면 v11과 똑같이 동작합니다. 자세한 평가는 `PREVIEW_README_ko.txt` 맨 위를 보세요. v12 키트는 `~/emb_tp_v4_pos_preview_v12` 폴더에 풀리므로 v11(`~/emb_tp_v4_pos_preview`)과 함께 둘 수 있습니다. 같은 날 v11 폴더에서 Step 4 보정을 이미 했다면 `cp ~/emb_tp_v4_pos_preview/homography.json ~/emb_tp_v4_pos_preview_v12/`로 보정 파일을 가져와 쓰면 됩니다 (관절 영점 `config/joints.yaml`은 v11과 같음).
 > - **v11 (조교 답변 12-10 반영, 모델은 v10과 같음)**: ① 가장자리 큐브 보정(`[EDGE]`)이 준비 자세와 펴는 경로를 바꾸지 않습니다. v10까지는 큐브가 오른쪽 가장자리에 있으면 펴기 끝 자세의 `shoulder_pan`이 최대 2.58° 달랐는데, 조교 답변 Q1("탐지한 큐브 위치에 따라 준비 자세나 경로를 바꾸면 부정행위")에 따라 이제 펴기는 항상 같은 경로로 하고, 회전은 펴기가 끝난 뒤 정책 좌표 변환으로만 적용합니다. ② 정책 동안의 HSV 탐색도 항상 가장 최근 YOLO 박스 안으로 제한합니다 (조교 답변 Q8, v10의 `--yolo-track`이 기본 동작이 됨). ③ `--success-shrink-mm` 옵션을 추가했습니다 (성공 정지 판정용 목표 상자를 줄임, 기본 0 = 꺼짐, 아래 "성공하면 정책을 멈추는 이유" 참고).
 > - **v10 (성공 뒤까지 학습한 모델 + 시작 신호 기준 30초)**: 정책 가중치를 바꿨습니다 (실행기의 탐지 흐름은 v9와 같음). 새 모델은 놓는 동안 집게를 다시 닫거나 큐브를 밀면 감점하고, 성공한 뒤에도 회차를 12초 더 이어 가며 큐브를 건드리지 않고 목표 안에 두도록 학습했습니다. 그래서 성공 뒤 정지 없이 30초를 채워도 대부분 큐브를 다시 집지 않습니다. 실물 구동에서 정책은 이제 `[UNFOLD]`가 끝난 뒤 30초가 아니라 **Enter(시작 신호)부터 30초**가 되면 멈춥니다.
 > - **v9 (YOLO 처음 탐지)**: 과제 공지("처음 객체 탐지를 OpenCV만으로 하면 안 됨, YOLO 탐지 + OpenCV 전처리·후처리는 가능")에 따라, 실행기는 **처음 큐브 위치를 항상 YOLO로 찾고** YOLO 박스 안에서만 HSV로 중심을 보정합니다. YOLO를 불러오지 못하면 실행하지 않으므로, 실물 구동 전에 반드시 `source ~/week7/.venv/bin/activate`를 실행하세요.
@@ -60,21 +66,15 @@
 
 ---
 
-## Step 0. GitHub에서 키트 받기 (Jetson 터미널)
+## Step 0. 키트 복사 및 압축 해제 (Jetson 터미널)
+
+USB 또는 `scp`로 `emb_tp_v4_pos_preview_v17.zip`을 Jetson 홈 폴더(`~`)로 옮긴 뒤 아래 명령을 실행하세요.
 
 ```bash
 cd ~
-git clone -b donghun https://github.com/Jeonsubb/team14-embedded-rl.git
-cd ~/team14-embedded-rl/jetson_kit
+unzip -o emb_tp_v4_pos_preview_v17.zip
+cd ~/emb_tp_v4_pos_preview_v17
 ls -la
-```
-
-이미 clone한 적이 있으면 최신 커밋만 받습니다.
-
-```bash
-cd ~/team14-embedded-rl
-git pull
-cd jetson_kit
 ```
 
 **정상 출력 확인**: `JETSON_GUIDE.md`, `arm_io_node.py`, `jetson_runner.py`, `calibrate_arm_camera.py`, `config/`, `models/`가 보이면 성공입니다.
@@ -87,7 +87,7 @@ cd jetson_kit
 
 - **방법 A — YOLO 환경 (실물 구동·드라이런에 필수)**: 실습실 `week7/week9`에서 만든 `~/week7/.venv`를 씁니다. v9 실행기는 처음 큐브 탐지를 YOLO로 하므로, 이 환경이 아니면 `[ABORT] YOLO를 불러오지 못했습니다`를 출력하고 실행하지 않습니다.
   ```bash
-  cd ~/team14-embedded-rl/jetson_kit
+  cd ~/emb_tp_v4_pos_preview_v17
   source ~/ros2_base/install/setup.bash
   source ~/week7/.venv/bin/activate
   export PYTHONDONTWRITEBYTECODE=1
@@ -95,7 +95,7 @@ cd jetson_kit
   *(만약 `~/week7/.venv`가 없으면, `week9` 공식 실습대로 시스템 OpenCV·NVIDIA torch를 보존하는 `--system-site-packages` venv를 만든 뒤 `pip install --no-deps ultralytics==8.3.253`만 설치하세요.)*
 - **방법 B — YOLO 없이 (HSV 튜닝·보정 같은 점검 단계에서만)**:
   ```bash
-  cd ~/team14-embedded-rl/jetson_kit
+  cd ~/emb_tp_v4_pos_preview_v17
   source ~/ros2_base/install/setup.bash
   export PYTHONDONTWRITEBYTECODE=1
   ```
@@ -128,7 +128,7 @@ python3 check_jetson_env.py
 
 ### 터미널 1 — 서보 드라이버 노드 실행 (항상 켜 둠)
 ```bash
-cd ~/team14-embedded-rl/jetson_kit
+cd ~/emb_tp_v4_pos_preview_v17
 source ~/ros2_base/install/setup.bash
 python3 arm_io_node.py --joints config/joints.yaml
 ```
@@ -139,7 +139,7 @@ python3 arm_io_node.py --joints config/joints.yaml
 ### 터미널 2 — 토크 OFF 상태에서 관절 영점·방향 확인
 새 터미널을 열고 아래를 실행합니다.
 ```bash
-cd ~/team14-embedded-rl/jetson_kit
+cd ~/emb_tp_v4_pos_preview_v17
 source ~/ros2_base/install/setup.bash
 python3 check_zero_pose.py
 ```
@@ -160,7 +160,7 @@ python3 check_zero_pose.py
 
 ### 3-1. OpenCV 색상 검출 확인 + 10초 HSV 슬라이더 튜닝 (가장 추천!)
 ```bash
-cd ~/team14-embedded-rl/jetson_kit
+cd ~/emb_tp_v4_pos_preview_v17
 source ~/ros2_base/install/setup.bash
 python3 test_camera_and_detector.py --camera csi --detector opencv --tune-hsv --save-hsv config/hsv_active.yaml
 ```
@@ -197,7 +197,7 @@ python3 test_camera_and_detector.py --camera csi --detector hybrid --yolo-class 
 
 터미널 2에서 아래를 실행합니다 (실행 시 자동으로 토크 OFF를 확인합니다):
 ```bash
-cd ~/team14-embedded-rl/jetson_kit
+cd ~/emb_tp_v4_pos_preview_v17
 source ~/ros2_base/install/setup.bash
 python3 calibrate_arm_camera.py --camera csi --detector opencv --hsv-config config/hsv_active.yaml --out homography.json
 ```
@@ -241,7 +241,7 @@ python3 test_camera_and_detector.py --camera csi --detector opencv --hsv-config 
 로봇 토크를 켜기 전에, 실제 카메라 + ROS 2 + V4 48D 추론 루프가 **명령을 로봇에 보내지 않고** 정상 작동하는지 10초만 확인합니다.
 
 ```bash
-cd ~/team14-embedded-rl/jetson_kit
+cd ~/emb_tp_v4_pos_preview_v17
 source ~/ros2_base/install/setup.bash
 source ~/week7/.venv/bin/activate
 python3 jetson_runner.py --dry-run --camera csi --detector opencv --hsv-config config/hsv_active.yaml --homography homography.json
@@ -327,7 +327,7 @@ ros2 service call /robot/set_torque std_srvs/srv/SetBool "{data: false}"
 매 실행마다 `logs/` 폴더에 **실시간 주석 영상(`.mp4`)**과 **20 Hz 텔레메트리 로그(`.csv`)**가 자동 저장됩니다!
 
 ```bash
-ls -lh ~/team14-embedded-rl/jetson_kit/logs/
+ls -lh ~/emb_tp_v4_pos_preview_v17/logs/
 ```
 - `logs/trial_YYYYMMDD_HHMMSS.mp4`: 상단 카메라 실시간 영상 + `t`, 검출된 `cube_xy`, `ee_xyz`, `jaw` 오버레이, 목표 영역(분홍 `GOAL` 사각형), 쥔 큐브의 FK 위치(하늘색 원) (보고서·발표 증빙용!)
 - `logs/trial_YYYYMMDD_HHMMSS.csv`: 매 스텝 시간, 단계(`observe`/`yolo`/`unfold`/`policy`/`return`; `yolo` 단계 프레임에는 영상에 YOLO 상자가 노란색(채택)·회색(무시)으로 그려짐), 검출 성공 여부와 면적, 위치 갱신에 쓴 검출인지(`det_used`), `cube_xy`, `ee_xyz`, 실제 관절각 `q0~q5`, 명령 관절각 `cmd0~cmd5`, 루프 지연 시간(`ms`), 큐브를 쥔 상태로 판단했는지(`hold`)

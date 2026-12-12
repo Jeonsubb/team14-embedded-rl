@@ -1,0 +1,55 @@
+{
+  "algo": "sac",
+  "asymmetric": true,
+  "action_mode": "ee_delta",
+  "obs_dim": 48,
+  "act_dim": 5,
+  "grip_range_rad": [
+    0.04,
+    0.68
+  ],
+  "goal_center_m": [
+    0.39,
+    0.0,
+    -0.0048495945
+  ],
+  "goal_half_width_m": [
+    0.025,
+    0.025
+  ],
+  "max_export_diff": 3.0100345611572266e-06,
+  "source_model": "emb_tp_v4_realft/runs/distill/dst8_0.zip (fold6: v15 모델에 작업판 전체 집기 정렬 보정·오른쪽 회복 구역 확장·큐브 위 내려가기 규칙 선생을 증류한 v16 모델, 접힌 자세 시작 zero-shot; 관측 정규화는 원래 범위, pitch 범위 0.52~0.88, IK 보강)",
+  "start_mode": "folded",
+  "virt_edge": true,
+  "obs_norm": {
+    "q_low": [
+      -0.55,
+      -0.75,
+      -0.45,
+      -1.3,
+      1.04,
+      0.02
+    ],
+    "q_high": [
+      0.55,
+      1.1,
+      1.5,
+      0.45,
+      2.19,
+      0.72
+    ],
+    "ee_ws_low": [
+      0.21,
+      -0.11,
+      0.0095
+    ]
+  },
+  "ee_near_base": {
+    "x_m": 0.24,
+    "slope": 2.0,
+    "z_max_m": 0.07
+  },
+  "log_std_head": "Wls/bls in actor_weights.npz (SAC actor.log_std of the same checkpoint, added 2026-12-11 by emb_tp_v4_realft/add_logstd.py); used only by the runner stall exploration",
+  "distill_note": "same weights as jetson_kit_pos_preview_v15 (see its manifest distill_note); fold4 backup: emb_tp_v4_fold/kit_backups/fold4/, fold3 backup: emb_tp_v4_fold/kit_backups/fold3/ | fold6 backup: emb_tp_v4_fold/kit_backups/fold6/",
+  "runner_note": "2026-12-12 evening: jetson_runner.py --loop-dt hybrid (default). The real policy loop runs at about 16 Hz (60 ms), but the joint speed limit was computed with a fixed dt = 1/hz, so joints moved at only 83% of control.yaml max_velocity_rad_s. Now the measured loop period (clipped to 50-75 ms) is used while the cube estimate is more than 50 mm from the goal center; near the goal (placing) it stays 1/hz so the per-step motion matches training. --loop-dt real = measured period everywhere, --loop-dt fixed = previous runner. | 2026-12-11 night (fold6): jetson_runner.py --stop-mode 2 (default), same as the v16 kit."
+}

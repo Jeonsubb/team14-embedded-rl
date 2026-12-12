@@ -18,7 +18,9 @@ tensorboard/
 .idea/
 .vscode/
 
-# Exception: the Jetson deploy kit is cloned straight onto the Jetson,
-# so its policy and vision weights are tracked.
+# Exception: the Jetson deploy kits are cloned straight onto the Jetson,
+# so their policy and vision weights are tracked.
 !jetson_kit/models/*.npz
 !jetson_kit/models/*.pt
+!jetson_kit_fold/models/*.npz
+!jetson_kit_fold/models/*.pt

@@ -1,0 +1,20 @@
+# Official Advanced Pick-and-Place task contract (TERM_PROJECT.pdf) + V2 strict anti-drag criteria
+cube_geom: object_cube_geom
+cube_body: object_cube
+floor_geom: floor
+goal_site: goal_area
+
+spawn_x_m: [0.270, 0.330]
+spawn_y_m: [-0.060, 0.060]
+spawn_yaw_rad: [-3.141592653589793, 3.141592653589793]
+
+duration_s: 30.0
+hold_s: 2.0
+
+# Physical event thresholds (strictly computed from relative physics, zero hardcoded coords)
+grasp_min_duration_s: 0.02
+lift_min_clearance_m: 0.010      # 10mm unmistakable airborne lift above workplane
+landing_max_clearance_m: 0.003
+release_min_jaw_rad: 0.45
+min_lift_origin_overhang_m: 0.005
+max_pre_lift_drag_m: 0.020       # <= 20mm (< 1 cube width): allows passive jaw alignment (6-12mm), blocks floor pushing
