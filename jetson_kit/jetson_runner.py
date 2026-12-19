@@ -94,6 +94,15 @@ AREA_GATE_RATIO = 0.85      # 큐브를 쥐지 않은 동안 면적이 기준의
 # 12-19 실물 fold7 로그 10회: 0.6이면 팔이 큐브 위로 올 때 가까운 쪽이 먼저 가려져 보이는 부분의 중심이 x +2~4.5 mm(한 번은 18 mm)
 # 밀린 채 고정됐다. 0.85면 1.4 mm 안. 먼 오른쪽 구석의 45도 큐브 두 번은 이렇게 밀린 위치로 닫아 빈 집게가 됐다.
 # 큐브는 쥐기 전에 움직이지 않으므로 갱신을 덜 해도 마지막 위치가 맞다. 이전과 같게 하려면 --area-gate 0.6
+# 쥔 큐브 운반 높이 (12-19 실물 fold7 8회 성공 로그): 쥔 뒤 0.4~0.8초 동안 큐브가 바닥 8 mm 안에 있는 채로 집게가 3~27 mm
+# 움직였고(5회는 15 mm 넘게 끌림), 4회는 옮기는 도중 집게 높이가 쥘 때 높이(약 10 mm)까지 내려갔다. 목표 근처에서도 큐브를 내려놓은 채
+# 3~7 mm(한 번 20 mm) 밀었다. 시뮬은 들기 전 20 mm 끌기를 허용해서 정책이 낮게 옮기는 법을 배웠다. 그래서 쥔 동안에는
+# (1) 큐브가 CARRY_LIFT_M만큼 뜰 때까지 수평 명령을 쥔 자리에 묶고 (최대 CARRY_LIFT_MAX_S), (2) 쥔 큐브 위치가 목표 중심에서
+# CARRY_RELEASE_R_M보다 멀면 집게 명령 높이를 CARRY_Z_MIN_M 이상으로 둔다 (성공 로그의 운반 중앙 높이 45 mm보다 낮음). 0이면 끔.
+CARRY_Z_MIN_M = 0.035
+CARRY_RELEASE_R_M = 0.015
+CARRY_LIFT_M = 0.008
+CARRY_LIFT_MAX_S = 0.8
 SLIP_RESTORE_S = 1.5        # 쥔 것으로 본 뒤 이 시간 안에 턱이 끝까지 닫히면(빈 집게) 큐브 위치를 쥐기 전 카메라 위치로 되돌린다 (0이면 끔)
 SLIP_RESTORE_NEAR_M = 0.040 # 그 사이 집게가 쥐기 전 위치에서 이 거리 안에 있을 때만 (옮기다 떨어뜨린 경우는 제외)
 # 12-19 실물 000925: 빈 집게가 될 때마다 큐브 위치가 집게 FK를 따라 목표 쪽으로 5~10 mm씩 끌려가(-40 -> -7 mm) 다시 집지 못했다.
@@ -385,6 +394,13 @@ class PolicyController:
         self.goal_half_width = np.array(self.manifest.get("goal_half_width_m", [0.025, 0.025]), dtype=np.float64)
         # 정책 관측에만 쓰는 조준 보정 (성공 판정과 화면 표시는 goal_center 그대로)
         self.aim_offset = np.zeros(3, dtype=np.float64)
+        self.carry_on = False
+        self.cube_offset = np.zeros(2, dtype=np.float64)  # --cube-offset-mm: 쥐기 전 카메라 큐브 위치 일괄 보정 (정책 좌표)
+        self.carry_z_min = CARRY_Z_MIN_M
+        self.carry_release_r = CARRY_RELEASE_R_M
+        self.carry_xy0 = np.zeros(2, dtype=np.float64)
+        self.carry_z0 = 0.0
+        self.carry_lift_left = 0
         self.ee_z_cmd_max = EE_CMD_Z_MAX_M
         self.ee_ws_low = np.array(self.ctrl["ee_ws_low"], dtype=np.float64)
         self.ee_ws_high = np.array(self.ctrl["ee_ws_high"], dtype=np.float64)
@@ -426,6 +442,13 @@ class PolicyController:
         self.stall_count = 0
         self.open_steps = 0
 
+    def carry_begin(self, q: np.ndarray) -> None:
+        """쥔 것으로 판단한 순간의 집게 위치를 기억한다 (들어 올리기 전 수평 이동 묶기 기준)."""
+        ee, _, _, _ = self.kin.fk(q[:5])
+        self.carry_xy0 = ee[:2].copy()
+        self.carry_z0 = float(ee[2])
+        self.carry_lift_left = int(round(CARRY_LIFT_MAX_S * self.hz))
+
     def build_obs(self, q: np.ndarray, qd: np.ndarray, cube_xy: np.ndarray) -> np.ndarray:
         q_norm = 2.0 * (q - self.q_low) / (self.q_high - self.q_low) - 1.0
         qd_norm = np.clip(qd / np.maximum(self.max_vel, 0.1), -3.0, 3.0)
@@ -453,7 +476,10 @@ class PolicyController:
         return np.clip(obs, -5.0, 5.0)
 
     def step(self, q: np.ndarray, qd: np.ndarray, cube_xy: np.ndarray, dt: float | None = None) -> tuple[np.ndarray, np.ndarray]:
-        obs = self.build_obs(q, qd, cube_xy)
+        cube_obs = np.asarray(cube_xy, dtype=np.float64)[:2]
+        if not self.carry_on and np.any(self.cube_offset != 0.0):
+            cube_obs = cube_obs + self.cube_offset
+        obs = self.build_obs(q, qd, cube_obs)
         sample = False
         if (self.stall_explore_s > 0.0 or self.noclose_explore_s > 0.0) and self.policy.log_std is not None:
             ee_now, _, _, _ = self.kin.fk(q[:5])
@@ -488,6 +514,16 @@ class PolicyController:
             self.ee_cmd = np.clip(self.ee_cmd + act[:3] * self.ee_delta_xyz, self.ee_ws_low, self.ee_ws_high)
             if self.ee_z_cmd_max > 0.0:
                 self.ee_cmd[2] = min(float(self.ee_cmd[2]), self.ee_z_cmd_max)
+            if self.carry_on and self.carry_z_min > 0.0:
+                # 쥔 큐브 운반: 목표 근처가 아니면 먼저 들어 올리고, 집게 명령 높이를 운반 높이 이상으로 둔다 (CARRY_* 설명 참고)
+                if float(np.linalg.norm(np.asarray(cube_xy, dtype=np.float64)[:2] - self.goal_center[:2])) > self.carry_release_r:
+                    if self.carry_lift_left > 0 and float(ee_act[2]) < self.carry_z0 + CARRY_LIFT_M:
+                        self.ee_cmd[:2] = self.carry_xy0
+                        self.carry_lift_left -= 1
+                    else:
+                        self.carry_lift_left = 0
+                    z_top = self.ee_z_cmd_max if self.ee_z_cmd_max > 0.0 else float(self.ee_ws_high[2])
+                    self.ee_cmd[2] = max(float(self.ee_cmd[2]), min(self.carry_z_min, z_top))
             self.pitch_cmd = float(np.clip(self.pitch_cmd + act[3] * self.ee_delta_pitch, self.ee_pitch_low, self.ee_pitch_high))
             q5_target, _ = self.kin.solve_ik(self.ee_cmd, self.pitch_cmd, q[:5], max_iters=10)
             self.q_target = np.clip(np.r_[q5_target, grip_target], self.q_low, self.q_high)
@@ -1020,6 +1056,13 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         yolo_ref = [] if by_yolo else None
         success_shrink = max(0.0, float(getattr(args, "success_shrink_mm", SUCCESS_SHRINK_M * 1000.0))) * 1e-3
         area_gate = float(getattr(args, "area_gate", AREA_GATE_RATIO))
+        ctrl.carry_z_min = max(0.0, float(getattr(args, "carry_z_min_mm", CARRY_Z_MIN_M * 1000.0))) * 1e-3
+        ctrl.carry_release_r = max(0.0, float(getattr(args, "carry_release_r_mm", CARRY_RELEASE_R_M * 1000.0))) * 1e-3
+        ctrl.carry_on = False
+        ctrl.cube_offset = np.array(getattr(args, "cube_offset_mm", [0.0, 0.0]), dtype=np.float64) * 1e-3
+        if np.any(ctrl.cube_offset != 0.0):
+            print(f"[CALIB] 큐브 위치 일괄 보정: 쥐기 전 카메라 큐브 위치를 정책에 ({ctrl.cube_offset[0]*1000:+.1f}, {ctrl.cube_offset[1]*1000:+.1f}) mm 옮겨 보여 줍니다", flush=True)
+        print(f"[CALIB] 쥔 큐브 운반: {'끔' if ctrl.carry_z_min <= 0 else f'큐브가 {CARRY_LIFT_M*1000:.0f} mm 뜰 때까지 수평 이동 묶기(최대 {CARRY_LIFT_MAX_S:.1f}s), 목표 {ctrl.carry_release_r*1000:.0f} mm 밖에서는 집게 높이 {ctrl.carry_z_min*1000:.0f} mm 이상'}", flush=True)
         slip_restore_s = max(0.0, float(getattr(args, "slip_restore_s", SLIP_RESTORE_S)))
         print(f"[CALIB] 가림 처리: 쥐기 전 검출 면적이 기준의 {area_gate*100:.0f}% 미만이면 위치를 갱신하지 않음, "
               f"빈 집게 복구 {'끔' if slip_restore_s <= 0 else f'{slip_restore_s:.1f}s 안에 빠지면 쥐기 전 위치로'}", flush=True)
@@ -1047,6 +1090,7 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
                 if hold_cnt >= hold_enter_steps:
                     hold_state["on"] = True
                     hold_state["pre_xy"] = last_valid_xy.copy()
+                    ctrl.carry_begin(q_h)
                     hold_state["t_on"] = time.monotonic()
                     hold_state["jaw_ref"] = jaw
                     hold_state["c_firm"] = c_hold.copy()
@@ -1087,6 +1131,7 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
                     print("[YOLO] 준비 자세에서도 HSV가 큐브를 찾지 못해, 쥘 때까지 YOLO로 확정한 위치를 씁니다.", flush=True)
                 yolo_ref = None
 
+            ctrl.carry_on = bool(hold_state["on"])
             q_cmd, _ = ctrl.step(latest_q, latest_qd, last_valid_xy, dt=step_dt)
             q_cmd_prev = q_cmd.copy()
             if hold_state["on"] and not args.no_grip_cap:
@@ -1190,6 +1235,12 @@ def main() -> None:
                    help="성공 정지 판정용 목표 상자를 이만큼 줄인다 mm (밑면 전체가 목표 안인지 보수적으로 판정)")
     p.add_argument("--area-gate", type=float, default=AREA_GATE_RATIO,
                    help="쥐기 전 카메라 위치 갱신에 필요한 검출 면적 비율 (기준 면적 대비, 12-18 이전 키트는 0.6)")
+    p.add_argument("--cube-offset-mm", type=float, nargs=2, default=[0.0, 0.0], metavar=("DX", "DY"),
+                   help="쥐기 전 카메라 큐브 위치를 정책에 이만큼 옮겨 보여 줌 (정책 좌표 mm, 실험용; 12-19 먼 오른쪽 45도 큐브는 턱 중심이 큐브보다 x +8~10 mm에서 닫힘)")
+    p.add_argument("--carry-z-min-mm", type=float, default=CARRY_Z_MIN_M * 1000.0,
+                   help="쥔 큐브를 옮길 때 집게 명령 최저 높이 mm (먼저 들어 올리기 포함, 0이면 12-19 오전과 같음)")
+    p.add_argument("--carry-release-r-mm", type=float, default=CARRY_RELEASE_R_M * 1000.0,
+                   help="쥔 큐브가 목표 중심에서 이 거리 안이면 운반 높이 제한을 풀어 내려놓게 한다 mm")
     p.add_argument("--slip-restore-s", type=float, default=SLIP_RESTORE_S,
                    help="쥔 뒤 이 시간 안에 빈 집게가 되면 쥐기 전 카메라 위치로 되돌림 (0이면 끔)")
     p.add_argument("--loop-dt", choices=("real", "hybrid", "fixed"), default=LOOP_DT_MODE_DEFAULT,
