@@ -25,7 +25,10 @@ MuJoCo 시뮬레이터에서 무작위 위치에 놓인 25 mm 큐브 하나를 �
 | `tests/test_env.py` | FK/IK, 성공 판정, 비대칭 정책, Jetson 내보내기 단위 테스트 |
 | `tools/` | 실물 실행기 검증 도구. 아래 "학습과 평가 실행" 참고 |
 | `eval/` | 공식 시드 0~9 평가 결과 json (`v10_zpp7_150k`: 10/10, `v8_zph150k`: 10/10) |
-| `jetson_kit/` | Jetson 실물 실행 키트 (현재 v11, zpp7 150k 가중치). 실행 방법은 `jetson_kit/JETSON_GUIDE.md` |
+| `jetson_kit/` | 준비 자세 시작 Jetson 키트 (현재 v17, 실물 미시험). 정책은 접힌 자세에서 고정 경로로 편 뒤(`[UNFOLD]`) 시작한다. 실행 방법은 `jetson_kit/JETSON_GUIDE.md` |
+| `jetson_kit_fold/` | 접힌 자세 시작 Jetson 키트 (현재 fold7, 실물 미시험, 실물 주력 후보). `[UNFOLD]` 없이 정책이 접힌 자세에서 직접 팔을 편다. 실행 방법은 `jetson_kit_fold/JETSON_GUIDE.md` |
+
+두 키트의 정책 가중치는 같다. zpp7 150k를 증류한 `dst8_0`이며, 증류에 쓴 도구는 아직 이 저장소에 없다. 실행기도 같은 패치(`--loop-dt hybrid`)를 쓴다. `--loop-dt fixed`를 붙이면 이전 키트(v16, fold6)와 똑같이 동작한다. 관절 영점 `config/joints.yaml`과 서보 노드는 v11과 같다.
 
 체크포인트(`runs/`)와 영상(`*.mp4`)은 용량 때문에 올리지 않았다. 아래 명령에 나오는 `runs/...` 경로는 학습을 돌리면 저장소 안에 생긴다.
 
