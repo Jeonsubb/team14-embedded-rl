@@ -1,0 +1,128 @@
+# Advanced Pick-and-place 설정 파일
+# 단위: m, rad. 좌표는 모두 base_link 기준 (탑뷰에서 위쪽 = +X, 왼쪽 = +Y)
+# [과제 고정] 표시 값은 TERM_PROJECT.pdf의 공통 조건이므로 바꾸지 않는다.
+# [확인 필요] 표시 값은 실습실에서 check_env / view --scripted 로 보면서 조정한다.
+
+environment_version: advanced_pick_place_v1
+
+task:
+  surface_z_m: -0.0048495945       # 작업면 높이 (week12 모델과 동일)
+  cube_half_size_m: 0.0125         # 한 변 25 mm 큐브
+
+  cube_spawn:                      # [과제 고정] 대상 큐브 시작 범위
+    x: [0.270, 0.330]
+    y: [-0.060, 0.060]
+    yaw: [-3.141592653589793, 3.141592653589793]
+    extra_noise_m: 0.0             # 무작위화 실험용 (예: 0.005 = 실물 배치 오차 ±5 mm)
+
+  goal:                            # [과제 고정] 목표 영역 50 x 50 mm
+    center_xy: [0.390, 0.000]
+    half_size_m: 0.025
+
+  success:
+    hold_steps: 40                 # [과제 고정] 2초 유지 (20 Hz x 40)
+    max_steps: 600                 # [과제 고정] 30초 (20 Hz x 600)
+    lift_margin_m: 0.005           # 밑면이 작업면보다 5 mm 이상 올라가면 '들어 올림'
+    on_surface_tol_m: 0.003        # 내려놓은 상태: 밑면 높이가 작업면 ±3 mm
+    flat_tol_m: 0.003              # 밑면 네 꼭짓점 높이 차 (기울어짐 검사)
+    release_gripper_rad: 0.55      # 그리퍼 각도가 이 값 이상이면 '완전 해제'
+
+  fail_bounds:                     # 큐브가 이 범위를 벗어나면 실패로 종료
+    x: [0.12, 0.48]
+    y: [-0.18, 0.18]
+    max_z_m: 0.20
+
+  robot:
+    # 순서: shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll, gripper
+    initial_qpos: [0.0, -0.767110505, 1.51528516, 0.0, 0.0, 0.8]
+    ready_xyz: [0.22, 0.0, 0.09]   # [확인 필요] 준비 자세에서 gripperframe 위치 (큐브와 비접촉)
+    max_reset_attempts: 100
+
+  control:
+    frame_skip: 25                 # 0.002 s x 25 = 0.05 s → 정책 20 Hz
+    action_scale_m: [0.008, 0.008, 0.006]   # action 1.0 당 한 step 최대 이동량
+    eef_low: [0.15, -0.16, -0.004] # [확인 필요] 잡는 점(제어점) 이동 허용 범위
+    eef_high: [0.44, 0.16, 0.13]
+    # 실물 joints.yaml max_vel_rad_s(어깨·팔꿈치 0.35 rad/s)와 맞춘 값: 0.35 / 20 Hz
+    max_joint_delta_rad: 0.0175
+    gripper:
+      open_rad: 0.80               # week6 기준 0.80 = 열림
+      close_rad: -0.17             # 닫기 명령. 관절 한계(-0.1745) 근처까지 명령해야 큐브를 '힘 있게' 쥔다
+      jaw_geometry_closed_rad: 0.00  # 두 턱 끝이 맞닿는 각도 (잡는 점 계산용, 바꾸지 않음)
+      max_rate_rad_per_step: 0.03  # 실물 gripper 0.60 rad/s / 20 Hz
+      grasp_detect_margin_rad: 0.10  # 닫기 명령을 다 냈는데 각도가 close+margin보다 크면 '무언가 잡음'
+    wrist_roll:
+      base_rad: 1.560              # 기본 손목 회전: 위에서 내려와 턱을 90도 돌린 '가로' 잡기 자세
+      max_offset_rad: 1.57         # base_rad에서 최대 ±90도 (큐브 면 정렬 45도 + 목표 방향 정렬 45도)
+      cube_align_min_z_m: 0.025    # 그리퍼가 열려 있어도 잡는 점이 이 높이보다 낮으면 손목을 돌리지 않음
+      goal_align_min_z_m: 0.03     # 잡은 큐브를 이 높이(잡는 점 z) 이상 들어 올린 뒤에만 목표 방향으로 회전
+      auto_align: true             # 그리퍼 턱을 큐브 면에 자동 정렬 (규칙 기반 보조 제어)
+      max_rate_rad_per_step: 0.0275  # 실물 wrist_roll 0.55 rad/s / 20 Hz
+    ik:
+      # IK가 맞추는 점: jaw_center = 두 턱 사이 '잡는 점' (권장) / gripperframe = week12 기준점
+      control_point: jaw_center
+      jaw_center_gap_m: 0.0125       # 고정 턱 끝에서 벌어지는 방향으로 큐브 반 폭 (25 mm / 2)
+      jaw_center_depth_m: 0.006      # [확인 필요] 잡는 점을 손가락 끝보다 이만큼 위로 (끝이 바닥에 안 닿게)
+      iterations: 40
+      damping: 0.015
+      max_step_rad: 0.12
+      down_weight: 0.5             # 위치를 지키면서 그리퍼를 수직에 가깝게 하는 강도 (0~1, 0이면 위치만)
+      max_accepted_error_m: 0.01
+      backoff_scales: [1.0, 0.5, 0.25, 0.125]
+
+  observation:
+    grasp_z_offset_m: 0.0          # [확인 필요] 잡은 상태에서 큐브 중심 z ≈ gripperframe z + offset
+    noise_xy_m: 0.0                # 무작위화 실험용 관측 잡음 (카메라 오차 흉내)
+    noise_yaw_rad: 0.0
+
+  randomization:                   # 무작위화 실험용 (기본 꺼짐)
+    enabled: false
+    friction_scale: [0.8, 1.2]
+    mass_scale: [0.8, 1.3]
+
+scripted:                          # 환경 검증용 정답 동작 (RL 아님) + 시범 데이터
+  approach_height_m: 0.05          # 큐브 위 접근 높이
+  grasp_z_offset_m: 0.0            # [확인 필요] 잡을 때 gripperframe z = 큐브 중심 z + 이 값
+  carry_height_m: 0.025            # 운반 높이 (큐브 중심 기준 상승량). 들어 올림 판정은 5 mm면 충분 → 낮게 들어 빨리·안정적으로
+  place_z_offset_m: 0.002          # 내려놓을 때 추가 여유
+  place_bias_xy_m: [0.0, 0.0]      # 놓은 뒤 큐브가 늘 한쪽으로 밀리면 그 반대로 조준 (scripted 출력의 '권장 place_bias' 값)
+  place_xy_tolerance_m: 0.003      # 큐브 중심이 목표 조준점에서 이 안에 들어와야 그리퍼를 연다
+  replace_if_outside: true         # 놓은 뒤 칸 밖으로 삐져나오면 다시 집어서 다시 놓기
+  close_wait_steps: 30
+  open_wait_steps: 8               # 그리퍼가 다 열린 뒤 추가로 기다리는 step
+  position_tolerance_m: 0.004
+
+reward:
+  mode: advanced                   # advanced / simple / staged / staged2
+  success_bonus: 20.0
+  advanced_success_bonus: 40.0
+  advanced_push_penalty: 0.15
+  failure_penalty: 5.0
+  action_change_penalty: 0.005
+  stage_scale: 0.1                 # staged2 전용: 단계 점수 크기 (작게 → 들고 버티기보다 성공이 확실히 이득)
+  success_bonus_staged2: 50.0      # staged2 전용 성공 보너스
+
+training:
+  total_timesteps: 400000
+  seed: 14
+  device: auto                     # auto = GPU(cuda)가 있으면 GPU, 없으면 CPU
+  learning_rate: 0.0003
+  buffer_size: 1000000
+  learning_starts: 5000
+  batch_size: 256
+  gamma: 0.98
+  tau: 0.005
+  ent_coef: auto_0.1
+  train_freq: 1
+  gradient_steps: 1
+  network_architecture: [256, 256]
+  log_interval: 10
+  progress_interval: 10000
+  checkpoint_frequency: 50000
+  validation_interval: 50000
+  validation_seeds: [50000, 50020]   # range(50000, 50020) = 20회
+  demo_episodes: 0                   # >0 이면 스크립트 시범을 Replay Buffer에 미리 넣음
+
+evaluation:
+  comparison_seeds: [1000, 1050]     # 비교실험 공통 Seed (50회)
+  final_seeds: [0, 10]               # 제출용 Seed 0~9

@@ -1,0 +1,44 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!--
+  Advanced Pick-and-place 장면 (week13 push_scene.xml을 바탕으로 수정)
+  - 큐브 1개(대상 큐브)만 사용한다. 목표 큐브는 없다.
+  - 목표 영역(50 x 50 mm, 중심 (0.390, 0.000))은 충돌 없는 표시용 사각형이다.
+  - physicai_arm.xml, robot.xml, assets/ 는 week13 제공 파일을 그대로 복사한 것이다.
+-->
+<mujoco model="advanced_pick_place">
+  <include file="physicai_arm.xml" />
+  <statistic center="0.30 0 0.10" extent="0.60" />
+  <visual>
+    <headlight diffuse="0.72 0.72 0.72" ambient="0.34 0.34 0.34" specular="0.10 0.10 0.10" />
+    <rgba haze="0.15 0.22 0.30 1" />
+    <global azimuth="140" elevation="-24" offwidth="1280" offheight="960" />
+  </visual>
+  <asset>
+    <texture type="skybox" name="sky" builtin="gradient" rgb1="0.38 0.50 0.65" rgb2="0.05 0.07 0.10" width="512" height="3072" />
+    <texture type="2d" name="work_sheet_texture" file="assets/work_sheet_black.png" />
+    <material name="checker_material" texture="work_sheet_texture" texuniform="false" texrepeat="1 1" reflectance="0.06" />
+    <material name="workstation_material" rgba="0.27 0.29 0.31 1" />
+    <!-- 조에 배정된 큐브 색으로 바꿔도 된다 (시뮬레이션 표시용) -->
+    <material name="cube_material" rgba="0.10 0.75 0.20 1" />
+    <material name="goal_material" rgba="1.0 0.85 0.0 0.45" />
+    <material name="black_basket_material" rgba="0.035 0.035 0.04 1" />
+    <material name="white_basket_material" rgba="0.90 0.90 0.88 1" />
+  </asset>
+  <worldbody>
+    <light pos="0.10 -0.25 1.25" dir="0.15 0.15 -1" directional="true" />
+    <light pos="0.55 0.35 0.85" dir="-0.25 -0.15 -1" directional="true" />
+
+    <!-- 목표 영역 50 x 50 mm (표시 전용, 충돌 없음) -->
+    <geom name="goal_region" type="box" size="0.025 0.025 0.0002"
+          pos="0.390 0.000 -0.0045" material="goal_material"
+          contype="0" conaffinity="0" group="2" />
+
+    <!-- 대상 큐브: reset()에서 위치·yaw를 무작위로 다시 놓는다 -->
+    <body name="object_cube" pos="0.300 0.000 0.0081504055">
+      <freejoint name="object_cube_free" />
+      <geom name="object_cube_geom" type="box" size="0.0125 0.0125 0.0125"
+            mass="0.011" material="cube_material"
+            friction="1.10 0.02 0.001" condim="6" />  <!-- condim 6: 비틀림·구름 마찰 포함 (잡고 돌릴 때 덜 미끄러짐) -->
+    </body>
+  </worldbody>
+</mujoco>
