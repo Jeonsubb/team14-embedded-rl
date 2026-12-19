@@ -161,6 +161,12 @@ args = types.SimpleNamespace(homography=hom, no_board_align=True, hsv_config=KIT
                              yolo_check=bool(YOLO_FAKE), yolo_model=Path("fake_vision_pose.pt"), yolo_track=bool(os.environ.get("YOLO_TRACK")), yolo_track_sync_every=int(os.environ.get("YOLO_TRACK_SYNC", "1")), edge_rot_max_deg=float(os.environ.get("EDGE_MAX_DEG", "2.578")))
 if os.environ.get("SUCCESS_SHRINK_MM"):
     args.success_shrink_mm = float(os.environ["SUCCESS_SHRINK_MM"])
+if os.environ.get("HOLD_SHIFT_MM"):
+    args.hold_shift_mm = float(os.environ["HOLD_SHIFT_MM"])
+if os.environ.get("VISION"):
+    args.vision = os.environ["VISION"]
+if os.environ.get("AIM_MM"):
+    args.aim_offset_mm = [float(v) for v in os.environ["AIM_MM"].split(",")]
 # record cube state at end of policy phase by wrapping plan_joint_path (first call during return)
 orig_plan = JR.plan_joint_path
 policy_end = {}
