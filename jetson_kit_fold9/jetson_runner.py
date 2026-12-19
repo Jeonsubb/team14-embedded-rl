@@ -139,10 +139,6 @@ HOLD_NEAR_M = 0.030         # 쥘 때 집게 위치가 마지막 큐브 위치�
 HOLD_MAX_Z_M = 0.045
 HOLD_CUBE_LOCAL_M = np.array([0.0002, 0.0067, 0.0037], dtype=np.float64)  # 시뮬에서 쥔 큐브 중심 - 턱 사이 중점 (집게 좌표, 평균)
 SIM_CAM_ORIGIN_M = np.array([0.29084, 0.03815, 0.50913], dtype=np.float64)  # 시뮬 위 카메라 (관측 시차 계산용)
-# 쥔 큐브 추정 보정 (입력 보정): 12-19 실물 fold8 16회 성공에서 놓은 큐브가 목표 중심보다 팔 바깥쪽(+x)으로 평균 4.9 mm
-# 치우쳤다 (시뮬 공식 환경 +5.6 mm, 하네스 +4 mm로 같은 방향 = 정책 자체의 놓기 습관). 쥔 동안 큐브 추정을 팔 바깥쪽
-# (팬 축에서 큐브로 향하는 수평 방향)으로 이만큼 옮겨, 정책이 그만큼 덜 뻗어서 놓게 한다. 0이면 이전 키트와 같다.
-HOLD_RADIAL_SHIFT_M = 0.0045
 # 큐브 위치 인식 방식 (12-20 사용자 결정: 두 키트로 나눔). "yolo_hsv" = YOLO로 탐지하고 YOLO 박스 안에서만 OpenCV HSV로 중심 보정
 # (jetson_kit_fold9). "yolo" = YOLO만 씀 (jetson_kit_fold9_yolo): 접힌 자세에서 YOLO 박스 중심으로 큐브 위치를 확정하고, 쥐기 전에는
 # 그 위치를 유지하며, 쥔 뒤에는 집게 FK로 추적한다. 12-19 fold8 실물 19회(16회 성공)가 HSV 파일 없이 사실상 이 방식으로 돌았다.
@@ -369,7 +365,7 @@ class PolicyController:
         w_path = self.kit_dir / "models/actor_weights.npz"
         if not w_path.exists():
             w_path = self.kit_dir / "actor_weights.npz"
-        if weights is not None:  # --weights: 같은 키트 안의 다른 가중치 파일 (예: models/actor_weights_dst17a.npz)
+        if weights is not None:  # --weights: 같은 키트 안의 다른 가중치 파일 (예: models/actor_weights_fold8.npz)
             w_path = Path(weights) if Path(weights).is_absolute() or Path(weights).exists() else self.kit_dir / weights
             if not w_path.exists():
                 raise FileNotFoundError(f"가중치 파일이 없습니다: {w_path}")
@@ -1073,7 +1069,7 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         # 규정 시간은 시작 신호(Enter)부터 잰다: 확인·펴기에 쓴 시간을 빼고 남은 시간만 정책을 돌린다 (드라이런은 정책 시작부터)
         t_deadline = (t_policy + run_dur) if dry_run else (t_start + run_dur)
         print(f"[START] V4 48D RL loop ({'DRY-RUN' if dry_run else 'LIVE ROS2'} | 20 Hz | 정책 {max(0.0, t_deadline - t_policy):.1f}s"
-              f"{'' if dry_run else f' (시작 신호부터 {run_dur:.0f}s까지)'} | detector={args.detector}"
+              f"{'' if dry_run else f' (시작 신호부터 {run_dur:.0f}s까지)'} | 인식={'YOLO만' if yolo_only else ('YOLO + 박스 안 HSV' if yolo is not None else 'HSV 점검 모드')}"
               f"{' + YOLO 추적' if yolo_track else ''}) ...")
         if yolo_track and yt_sync_every <= 0:
             threading.Thread(target=_yolo_track_worker, daemon=True).start()
@@ -1090,8 +1086,6 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         success_shrink = max(0.0, float(getattr(args, "success_shrink_mm", SUCCESS_SHRINK_M * 1000.0))) * 1e-3
         area_gate = float(getattr(args, "area_gate", AREA_GATE_RATIO))
         slip_restore_s = max(0.0, float(getattr(args, "slip_restore_s", SLIP_RESTORE_S)))
-        hold_shift_m = max(0.0, float(getattr(args, "hold_shift_mm", HOLD_RADIAL_SHIFT_M * 1000.0))) * 1e-3
-        print(f"[CALIB] 쥔 큐브 추정 보정: {'끔' if hold_shift_m <= 0 else f'팔 바깥쪽으로 {hold_shift_m*1000:.1f} mm (놓기가 바깥으로 치우치는 습관 보정, 끄려면 --hold-shift-mm 0)'}", flush=True)
         print(f"[CALIB] 가림 처리: 쥐기 전 검출 면적이 기준의 {area_gate*100:.0f}% 미만이면 위치를 갱신하지 않음, "
               f"빈 집게 복구 {'끔' if slip_restore_s <= 0 else f'{slip_restore_s:.1f}s 안에 빠지면 쥐기 전 위치로'}", flush=True)
         dt_mode = str(getattr(args, "loop_dt", LOOP_DT_MODE_DEFAULT))
@@ -1111,11 +1105,6 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
             q_h = latest_q.copy()
             jaw = float(q_h[5])
             c_hold, xy_hold = held_cube_obs_xy(ctrl.kin, q_h)
-            if hold_shift_m > 0.0:
-                _u = c_hold[:2] - PAN_AXIS_XY
-                _sh = hold_shift_m * _u / max(float(np.linalg.norm(_u)), 1e-6)
-            else:
-                _sh = np.zeros(2)
             if not hold_state["on"]:
                 blocked = HOLD_JAW_MIN_RAD <= jaw <= HOLD_JAW_MAX_RAD and q_cmd_prev[5] <= jaw - 0.03
                 near = float(np.linalg.norm(c_hold[:2] - last_valid_xy)) < HOLD_NEAR_M and float(c_hold[2]) < HOLD_MAX_Z_M
@@ -1132,7 +1121,6 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
                     hold_state["t_on"] = time.monotonic()
                     hold_state["jaw_ref"] = jaw
                     hold_state["c_firm"] = c_hold.copy()
-                    hold_state["c_firm"][:2] += _sh
                     print(f"[HOLD] 큐브를 쥐었습니다 (턱 {jaw:.2f} rad, t={time.monotonic() - t_policy:.1f}s). "
                           "놓을 때까지 큐브 위치를 집게 FK로 추적합니다.", flush=True)
             elif jaw < HOLD_JAW_MIN_RAD or jaw > JAW_HOLD_RAD:
@@ -1150,8 +1138,7 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
                 if jaw <= hold_state["jaw_ref"] + HOLD_FIRM_RAD:  # 아직 꽉 쥔 상태: 집게 FK를 따라감
                     hold_state["jaw_ref"] = min(hold_state["jaw_ref"], jaw)
                     hold_state["c_firm"] = c_hold.copy()
-                    hold_state["c_firm"][:2] += _sh
-                    last_valid_xy = xy_hold + _sh
+                    last_valid_xy = xy_hold.copy()
                 else:  # 턱이 열리기 시작함 = 놓음: 큐브는 그 자리 아래 작업판에 떨어지므로 시차 없는 위치에 고정
                     last_valid_xy = hold_state["c_firm"][:2].copy()
             elif det is not None and det.valid:
@@ -1249,7 +1236,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Lab 410 Jetson V4 48D RL Policy Runner")
     p.add_argument("--bundle", type=Path, default=KIT)
     p.add_argument("--weights", type=Path, default=None,
-                   help="정책 가중치 파일 (기본 models/actor_weights.npz). 끌림 줄이기 대안 가중치는 models/actor_weights_dst17a.npz")
+                   help="정책 가중치 파일 (기본 models/actor_weights.npz). 이전(fold8) 가중치는 models/actor_weights_fold8.npz")
     p.add_argument("--self-test", action="store_true", help="Offline zero-hardware 48D NumPy inference & safety clamp test")
     p.add_argument("--dry-run", action="store_true", help="Torque-OFF live camera + ROS2 + RL test (publishes NOTHING)")
     p.add_argument("--mode", choices=("self_test", "ros2"), default="self_test")
@@ -1282,8 +1269,6 @@ def main() -> None:
                    help="큐브 인식: yolo_hsv = YOLO 박스 안에서 OpenCV HSV로 중심 보정, yolo = YOLO 박스 중심만 (쥔 뒤에는 둘 다 집게 FK)")
     p.add_argument("--yolo-update", choices=("on", "off"), default="on",
                    help="--vision yolo 일 때 쥐기 전 YOLO 박스 중심으로 큐브 위치를 갱신할지 (off = 12-19 fold8 실물처럼 처음 확정 위치 유지)")
-    p.add_argument("--hold-shift-mm", type=float, default=HOLD_RADIAL_SHIFT_M * 1000.0,
-                   help="쥔 동안 큐브 추정을 팔 바깥쪽으로 옮기는 거리 mm (놓기 위치 보정, 0이면 끔 = fold8과 같음)")
     p.add_argument("--slip-restore-s", type=float, default=SLIP_RESTORE_S,
                    help="쥔 뒤 이 시간 안에 빈 집게가 되면 쥐기 전 카메라 위치로 되돌림 (0이면 끔)")
     p.add_argument("--loop-dt", choices=("real", "hybrid", "fixed"), default=LOOP_DT_MODE_DEFAULT,
