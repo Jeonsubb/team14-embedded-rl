@@ -103,6 +103,21 @@ AREA_GATE_RATIO = 0.85      # 큐브를 쥐지 않은 동안 면적이 기준의
 # (1) 큐브가 CARRY_LIFT_M만큼 뜰 때까지 수평 명령을 쥔 자리에 묶고 (최대 CARRY_LIFT_MAX_S), (2) 쥔 큐브 위치가 목표 중심에서
 # CARRY_RELEASE_R_M보다 멀면 집게 명령 높이를 CARRY_Z_MIN_M 이상으로 둔다 (성공 로그의 운반 중앙 높이 45 mm보다 낮음). 0이면 끔.
 CARRY_Z_MIN_M = 0.035
+# 옆으로 쓸기 방지 (12-19 실물 오른쪽 큐브 7회 모두): 정책이 큐브보다 왼쪽으로 약 25 mm 벗어난 채(열린 오른쪽 턱이 큐브 바로 위)
+# 집게 높이 34~43 mm까지 먼저 내려간 뒤 초당 60~110 mm로 오른쪽으로 옮겨 턱으로 큐브를 쳤다 (가운데·왼쪽은 70 mm 높이에서 맞춘 뒤 내려옴,
+# 시뮬에서도 오른쪽에서만 크게 휨). 집게가 열려 있고 큐브 근처에서 턱 중점이 큐브와 닫는 방향으로 SWEEP_ON_M보다 벗어나 있으면
+# 집게 명령 높이를 SWEEP_Z_M 이상으로 두고, 그보다 낮으면 먼저 올라갈 때까지 수평 명령을 묶는다. SWEEP_OFF_M 안으로 맞추면 풀려서
+# 정책대로 내려간다. 한 번에 SWEEP_MAX_S보다 오래 걸리면 그 접근에서는 풀어 준다 (맴돌기 방지). --sweep-z-mm 0이면 끔.
+# 12-19 실물 시험용으로 기본 켬. 예전 저장소 하네스(유격·처짐 없음)는 실물의 낮은 높이 쓸기를 재현하지 못했고, 켜면 오른쪽 12자리 6 -> 5,
+# 시드 0~9 9 -> 9였다 (한 자리는 50 mm에 묶인 동안 정책이 더 오른쪽으로 가서 빗나감). 실물에서 나쁘면 --sweep-z-mm 0으로 끈다.
+SWEEP_Z_M = 0.050
+SWEEP_ON_M = 0.010
+SWEEP_OFF_M = 0.007
+SWEEP_NEAR_M = 0.045
+SWEEP_GOAL_R_M = 0.050
+SWEEP_LIFT_SLACK_M = 0.008
+SWEEP_JAW_OPEN_RAD = 0.45
+SWEEP_MAX_S = 2.5
 CARRY_RELEASE_R_M = 0.015
 CARRY_LIFT_M = 0.008
 CARRY_LIFT_MAX_S = 0.8
@@ -396,6 +411,11 @@ class PolicyController:
         self.carry_on = False
         self.cube_offset = np.zeros(2, dtype=np.float64)  # --cube-offset-mm: 쥐기 전 카메라 큐브 위치 일괄 보정 (정책 좌표)
         self.carry_z_min = CARRY_Z_MIN_M
+        self.sweep_z = SWEEP_Z_M
+        self.sweep_on = False
+        self.sweep_steps = 0
+        self.sweep_block = False
+        self.sweep_count = 0
         self.carry_release_r = CARRY_RELEASE_R_M
         self.carry_xy0 = np.zeros(2, dtype=np.float64)
         self.carry_z0 = 0.0
@@ -456,6 +476,40 @@ class PolicyController:
         self.carry_xy0 = ee[:2].copy()
         self.carry_z0 = float(ee[2])
         self.carry_lift_left = int(round(CARRY_LIFT_MAX_S * self.hz))
+
+    def _sweep_guard(self, q: np.ndarray, cube_xy: np.ndarray, ee_act: np.ndarray) -> None:
+        """열린 집게가 큐브 높이에서 옆으로 쓸며 큐브를 치지 않게 한다 (SWEEP_* 설명 참고)."""
+        cxy = np.asarray(cube_xy, dtype=np.float64)[:2]
+        _, _, gm, _ = self.kin.jaw_pads(q)
+        rel = cxy - np.asarray(gm, dtype=np.float64)[:2]
+        near = float(np.linalg.norm(rel)) < SWEEP_NEAR_M and float(np.linalg.norm(cxy - self.goal_center[:2])) > SWEEP_GOAL_R_M
+        if float(q[5]) < SWEEP_JAW_OPEN_RAD or not near:
+            self.sweep_on, self.sweep_steps = False, 0
+            if not near:
+                self.sweep_block = False  # 큐브에서 멀어지거나 닫으면 다음 접근에서 다시 쓴다
+            if float(q[5]) < SWEEP_JAW_OPEN_RAD:
+                self.sweep_block = False
+            return
+        if self.sweep_block:
+            return
+        _, _, cls, _ = self.kin.fk(q[:5])
+        c2 = np.asarray(cls, dtype=np.float64)[:2]
+        c2 = c2 / (float(np.linalg.norm(c2)) + 1e-9)
+        lat = abs(float(rel @ c2))
+        if not self.sweep_on and lat > SWEEP_ON_M and float(ee_act[2]) < self.sweep_z + 0.02:
+            self.sweep_on, self.sweep_steps = True, 0
+            self.sweep_count += 1
+        elif self.sweep_on and lat < SWEEP_OFF_M:
+            self.sweep_on = False
+        if not self.sweep_on:
+            return
+        self.sweep_steps += 1
+        if self.sweep_steps > int(round(SWEEP_MAX_S * self.hz)):
+            self.sweep_on, self.sweep_block = False, True
+            return
+        if float(ee_act[2]) < self.sweep_z - SWEEP_LIFT_SLACK_M:
+            self.ee_cmd[:2] = ee_act[:2]  # 낮은 곳에서는 옆으로 옮기기 전에 먼저 올린다
+        self.ee_cmd[2] = max(float(self.ee_cmd[2]), self.sweep_z)
 
     def build_obs(self, q: np.ndarray, qd: np.ndarray, cube_xy: np.ndarray) -> np.ndarray:
         q_norm = 2.0 * (q - self.obs_q_low) / (self.obs_q_high - self.obs_q_low) - 1.0
@@ -530,6 +584,8 @@ class PolicyController:
                         self.carry_lift_left = 0
                     z_top = self.ee_z_cmd_max if self.ee_z_cmd_max > 0.0 else float(self.ee_ws_high[2])
                     self.ee_cmd[2] = max(float(self.ee_cmd[2]), min(self.carry_z_min, z_top))
+            if self.sweep_z > 0.0 and not self.carry_on:
+                self._sweep_guard(q, cube_xy, ee_act)
             self.pitch_cmd = float(np.clip(self.pitch_cmd + act[3] * self.ee_delta_pitch, self.ee_pitch_low, self.ee_pitch_high))
             q5_target, _ = self.kin.solve_ik(self.ee_cmd, self.pitch_cmd, q[:5], max_iters=10)
             self.q_target = np.clip(np.r_[q5_target, grip_target], self.q_low, self.q_high)
@@ -1081,6 +1137,9 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         ctrl.carry_z_min = max(0.0, float(getattr(args, "carry_z_min_mm", CARRY_Z_MIN_M * 1000.0))) * 1e-3
         ctrl.carry_release_r = max(0.0, float(getattr(args, "carry_release_r_mm", CARRY_RELEASE_R_M * 1000.0))) * 1e-3
         ctrl.carry_on = False
+        ctrl.sweep_z = max(0.0, float(getattr(args, "sweep_z_mm", SWEEP_Z_M * 1000.0))) * 1e-3
+        ctrl.sweep_on, ctrl.sweep_block, ctrl.sweep_steps, ctrl.sweep_count = False, False, 0, 0
+        print(f"[CALIB] 옆으로 쓸기 방지: {'끔' if ctrl.sweep_z <= 0 else f'열린 턱 중점이 큐브와 옆으로 {SWEEP_ON_M*1000:.0f} mm 넘게 어긋나면 집게 높이 {ctrl.sweep_z*1000:.0f} mm 이상에서 맞춘 뒤 내려감'}", flush=True)
         ctrl.cube_offset = np.array(getattr(args, "cube_offset_mm", [0.0, 0.0]), dtype=np.float64) * 1e-3
         if np.any(ctrl.cube_offset != 0.0):
             print(f"[CALIB] 큐브 위치 일괄 보정: 쥐기 전 카메라 큐브 위치를 정책에 ({ctrl.cube_offset[0]*1000:+.1f}, {ctrl.cube_offset[1]*1000:+.1f}) mm 옮겨 보여 줍니다", flush=True)
@@ -1259,6 +1318,8 @@ def main() -> None:
                    help="쥐기 전 카메라 위치 갱신에 필요한 검출 면적 비율 (기준 면적 대비, 12-18 이전 키트는 0.6)")
     p.add_argument("--cube-offset-mm", type=float, nargs=2, default=[0.0, 0.0], metavar=("DX", "DY"),
                    help="쥐기 전 카메라 큐브 위치를 정책에 이만큼 옮겨 보여 줌 (정책 좌표 mm, 실험용; 12-19 먼 오른쪽 45도 큐브는 턱 중심이 큐브보다 x +8~10 mm에서 닫힘)")
+    p.add_argument("--sweep-z-mm", type=float, default=SWEEP_Z_M * 1000.0,
+                   help="열린 집게가 큐브 옆으로 어긋나 있으면 이 높이(mm) 위에서 맞춘 뒤 내려가게 함 (0이면 끔, 12-19 오후 이전과 같음)")
     p.add_argument("--carry-z-min-mm", type=float, default=CARRY_Z_MIN_M * 1000.0,
                    help="쥔 큐브를 옮길 때 집게 명령 최저 높이 mm (먼저 들어 올리기 포함, 0이면 12-19 오전과 같음)")
     p.add_argument("--carry-release-r-mm", type=float, default=CARRY_RELEASE_R_M * 1000.0,
