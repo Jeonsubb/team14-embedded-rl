@@ -1,0 +1,8 @@
+# Default HSV color range for OpenCV cube detection (0<=H<=179, 0<=S<=255, 0<=V<=255)
+# On Lab 410 test day, run:
+#   python3 test_camera_and_detector.py --camera csi --detector opencv --tune-hsv --save-hsv config/hsv_active.yaml
+# to tune live sliders for the assigned cube color in 10 seconds!
+hsv_ranges:
+  - low: [35, 70, 50]
+    high: [90, 255, 255]
+min_area_px: 40.0

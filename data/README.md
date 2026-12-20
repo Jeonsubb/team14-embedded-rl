@@ -54,5 +54,5 @@
 | 6축 안전 한계 (`safe_joint_limits.json`) | `pan [-1.58, +1.79]`, `lift [-1.79, +1.61]`, `elbow [-1.64, +1.56]`, `wflex [-1.65, +1.61]`, **`wroll [+0.04, +2.91]`**, **`grip [-0.02, +2.24]`** rad | `joints.yaml` (`sign=+1`, `zero_offset=0`) 기준 |
 | 베이스 XY 및 Z 영점 오프셋 (`touch_h.json`) | 로봇 FK 기준 빨간 점 `(281.4, -18.1) mm`, 목표 중심 `(396.3, -27.6) mm` (보드 대비 약 `-4°` 회전) | 실물 관절 영점 차이로 보정 전 FK Z가 실제 바닥보다 `12~21 mm` 높게 계산됨 → `touch_h.json` 기반 관절 영점(`zero_offset_rad`) 및 핸드아이 보정 필수 |
 | 그리퍼 파지각 차이 (`reference_poses.json`) | 실물 25 mm 큐브 꽉 파지 **`+0.299 rad`** (`gripper_cube_firm_grasp`) | 공식 MuJoCo `robot.xml` 파지각(`-0.015 rad`)과 약 `0.31 rad (≈18°)` 오프셋 존재 → 영점 보정 또는 시뮬↔실물 매핑 필요 |
-| 6축 서보 응답/유격 (`servo_response_summary.json`) | `elbow_flex` 정적 잔여 오차 최대 `0.055 rad (~2.9°)`, `shoulder_lift` `0.032 rad (~1.8°)` | 중력 방향 처짐·데드밴드 DR 및 실물 제어 마진 반영 필요 |
+| 6축 서보 응답·지연/유격 (`servo_response_summary.json`, 시계열) | 동작 시작 지연 중앙 `0.197초(0.115~0.272초)`, `elbow_flex` 정적 잔여 오차 최대 `0.055 rad (~2.9°)`, `shoulder_lift` `0.032 rad (~1.8°)` | 학습 DR 지연(`0.08~0.28초`)·유격·처짐 범위 결정 근거 |
 | 측면 조명/그림자 (`side_light_shadow/`) | 고정 HSV 기준 `r3`, `r4` 2컷 미검출 (`0/15`) | YOLO ROI + 상대 색도(`LAB b*`) 기반 검출기 보완 권장 |

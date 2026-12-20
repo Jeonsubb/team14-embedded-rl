@@ -1,0 +1,170 @@
+[
+  {
+    "steps": 50000,
+    "wall_s": 237.5,
+    "sps": 210.5,
+    "rev_p": 0.0,
+    "success_rate": 0.0,
+    "successes": 0,
+    "episodes": 20,
+    "mean_return": -42.22,
+    "mean_drag_mm": 105.47,
+    "mean_max_z_mm": 28.0,
+    "mean_success_time_s": null,
+    "min_margin_mm": null,
+    "floor_collisions": 150,
+    "stages": {
+      "release": 3,
+      "set_down": 12,
+      "lift": 1,
+      "carry": 4
+    }
+  },
+  {
+    "steps": 100000,
+    "wall_s": 511.7,
+    "sps": 195.4,
+    "rev_p": 0.0,
+    "success_rate": 0.95,
+    "successes": 19,
+    "episodes": 20,
+    "mean_return": 49.5,
+    "mean_drag_mm": 41.09,
+    "mean_max_z_mm": 33.2,
+    "mean_success_time_s": 11.81,
+    "min_margin_mm": 1.59,
+    "floor_collisions": 100,
+    "stages": {
+      "success": 19,
+      "carry": 1
+    }
+  },
+  {
+    "steps": 150000,
+    "wall_s": 785.9,
+    "sps": 190.9,
+    "rev_p": 0.0,
+    "success_rate": 0.9,
+    "successes": 18,
+    "episodes": 20,
+    "mean_return": 60.28,
+    "mean_drag_mm": 22.4,
+    "mean_max_z_mm": 34.8,
+    "mean_success_time_s": 9.28,
+    "min_margin_mm": 0.73,
+    "floor_collisions": 31,
+    "stages": {
+      "success": 18,
+      "release": 1,
+      "ready": 1
+    }
+  },
+  {
+    "steps": 200000,
+    "wall_s": 1059.9,
+    "sps": 188.7,
+    "rev_p": 0.0,
+    "success_rate": 1.0,
+    "successes": 20,
+    "episodes": 20,
+    "mean_return": 72.49,
+    "mean_drag_mm": 15.4,
+    "mean_max_z_mm": 38.1,
+    "mean_success_time_s": 8.38,
+    "min_margin_mm": 2.66,
+    "floor_collisions": 0,
+    "stages": {
+      "success": 20
+    }
+  },
+  {
+    "steps": 250000,
+    "wall_s": 1333.2,
+    "sps": 187.5,
+    "rev_p": 0.0,
+    "success_rate": 1.0,
+    "successes": 20,
+    "episodes": 20,
+    "mean_return": 71.32,
+    "mean_drag_mm": 14.16,
+    "mean_max_z_mm": 37.3,
+    "mean_success_time_s": 8.85,
+    "min_margin_mm": 0.84,
+    "floor_collisions": 11,
+    "stages": {
+      "success": 20
+    }
+  },
+  {
+    "steps": 300000,
+    "wall_s": 1601.5,
+    "sps": 187.3,
+    "rev_p": 0.0,
+    "success_rate": 1.0,
+    "successes": 20,
+    "episodes": 20,
+    "mean_return": 73.24,
+    "mean_drag_mm": 11.54,
+    "mean_max_z_mm": 40.0,
+    "mean_success_time_s": 8.58,
+    "min_margin_mm": 2.89,
+    "floor_collisions": 2,
+    "stages": {
+      "success": 20
+    }
+  },
+  {
+    "steps": 350000,
+    "wall_s": 1870.1,
+    "sps": 187.2,
+    "rev_p": 0.0,
+    "success_rate": 1.0,
+    "successes": 20,
+    "episodes": 20,
+    "mean_return": 68.12,
+    "mean_drag_mm": 16.27,
+    "mean_max_z_mm": 40.8,
+    "mean_success_time_s": 10.18,
+    "min_margin_mm": 3.53,
+    "floor_collisions": 18,
+    "stages": {
+      "success": 20
+    }
+  },
+  {
+    "steps": 400000,
+    "wall_s": 2137.1,
+    "sps": 187.2,
+    "rev_p": 0.0,
+    "success_rate": 1.0,
+    "successes": 20,
+    "episodes": 20,
+    "mean_return": 72.56,
+    "mean_drag_mm": 14.4,
+    "mean_max_z_mm": 39.6,
+    "mean_success_time_s": 8.35,
+    "min_margin_mm": 5.25,
+    "floor_collisions": 0,
+    "stages": {
+      "success": 20
+    }
+  },
+  {
+    "steps": 400000,
+    "wall_s": 2144.8,
+    "sps": 186.5,
+    "rev_p": 0.0,
+    "success_rate": 1.0,
+    "successes": 20,
+    "episodes": 20,
+    "mean_return": 71.04,
+    "mean_drag_mm": 15.99,
+    "mean_max_z_mm": 39.9,
+    "mean_success_time_s": 8.84,
+    "min_margin_mm": 2.31,
+    "floor_collisions": 9,
+    "stages": {
+      "success": 20
+    }
+  }
+]

@@ -1,0 +1,13 @@
+# WSL2 / Ubuntu Linux training, evaluation, and MP4 recording dependencies for V4
+# Note: Install PyTorch CUDA first according to your GPU driver (see README.md Step 1),
+# then run: pip install -r requirements-train.txt
+mujoco>=3.10.0
+gymnasium>=1.0.0
+stable-baselines3>=2.4.0
+numpy>=1.26.4
+PyYAML>=6.0
+opencv-python>=4.10.0
+imageio>=2.34.0
+imageio-ffmpeg>=0.5.1
+pytest>=8.0.0
+tensorboard>=2.16.0

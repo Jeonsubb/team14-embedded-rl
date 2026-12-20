@@ -1,0 +1,205 @@
+[
+  {
+    "steps": 50000,
+    "wall_s": 275.1,
+    "sps": 181.7,
+    "rev_p": 0.333,
+    "success_rate": 0.0,
+    "successes": 0,
+    "episodes": 10,
+    "mean_return": -258.31,
+    "mean_drag_mm": 301.54,
+    "mean_max_z_mm": 2.3,
+    "mean_success_time_s": null,
+    "min_margin_mm": null,
+    "floor_collisions": 972,
+    "stages": {
+      "grasp": 4,
+      "lift": 1,
+      "ready": 4,
+      "carry": 1
+    }
+  },
+  {
+    "steps": 100000,
+    "wall_s": 579.7,
+    "sps": 172.5,
+    "rev_p": 0.267,
+    "success_rate": 0.0,
+    "successes": 0,
+    "episodes": 10,
+    "mean_return": -67.16,
+    "mean_drag_mm": 48.28,
+    "mean_max_z_mm": 114.4,
+    "mean_success_time_s": null,
+    "min_margin_mm": null,
+    "floor_collisions": 24,
+    "stages": {
+      "carry": 10
+    }
+  },
+  {
+    "steps": 150000,
+    "wall_s": 881.9,
+    "sps": 170.1,
+    "rev_p": 0.2,
+    "success_rate": 0.8,
+    "successes": 8,
+    "episodes": 10,
+    "mean_return": 49.0,
+    "mean_drag_mm": 34.12,
+    "mean_max_z_mm": 38.2,
+    "mean_success_time_s": 15.91,
+    "min_margin_mm": 2.63,
+    "floor_collisions": 16,
+    "stages": {
+      "release": 2,
+      "success": 8
+    }
+  },
+  {
+    "steps": 200000,
+    "wall_s": 1183.6,
+    "sps": 169.0,
+    "rev_p": 0.133,
+    "success_rate": 1.0,
+    "successes": 10,
+    "episodes": 10,
+    "mean_return": 74.65,
+    "mean_drag_mm": 20.29,
+    "mean_max_z_mm": 30.0,
+    "mean_success_time_s": 8.55,
+    "min_margin_mm": 3.37,
+    "floor_collisions": 0,
+    "stages": {
+      "success": 10
+    }
+  },
+  {
+    "steps": 250000,
+    "wall_s": 1483.1,
+    "sps": 168.6,
+    "rev_p": 0.067,
+    "success_rate": 1.0,
+    "successes": 10,
+    "episodes": 10,
+    "mean_return": 75.58,
+    "mean_drag_mm": 18.39,
+    "mean_max_z_mm": 30.3,
+    "mean_success_time_s": 8.46,
+    "min_margin_mm": 5.5,
+    "floor_collisions": 0,
+    "stages": {
+      "success": 10
+    }
+  },
+  {
+    "steps": 300000,
+    "wall_s": 1782.4,
+    "sps": 168.3,
+    "rev_p": 0.0,
+    "success_rate": 1.0,
+    "successes": 10,
+    "episodes": 10,
+    "mean_return": 74.43,
+    "mean_drag_mm": 20.82,
+    "mean_max_z_mm": 35.8,
+    "mean_success_time_s": 8.31,
+    "min_margin_mm": 2.85,
+    "floor_collisions": 0,
+    "stages": {
+      "success": 10
+    }
+  },
+  {
+    "steps": 350000,
+    "wall_s": 2082.2,
+    "sps": 168.1,
+    "rev_p": 0.0,
+    "success_rate": 1.0,
+    "successes": 10,
+    "episodes": 10,
+    "mean_return": 76.61,
+    "mean_drag_mm": 16.24,
+    "mean_max_z_mm": 41.3,
+    "mean_success_time_s": 8.18,
+    "min_margin_mm": 1.04,
+    "floor_collisions": 0,
+    "stages": {
+      "success": 10
+    }
+  },
+  {
+    "steps": 400000,
+    "wall_s": 2389.7,
+    "sps": 167.4,
+    "rev_p": 0.0,
+    "success_rate": 0.9,
+    "successes": 9,
+    "episodes": 10,
+    "mean_return": 66.73,
+    "mean_drag_mm": 23.82,
+    "mean_max_z_mm": 45.7,
+    "mean_success_time_s": 8.06,
+    "min_margin_mm": 1.89,
+    "floor_collisions": 40,
+    "stages": {
+      "success": 9,
+      "set_down": 1
+    }
+  },
+  {
+    "steps": 450000,
+    "wall_s": 2689.1,
+    "sps": 167.3,
+    "rev_p": 0.0,
+    "success_rate": 1.0,
+    "successes": 10,
+    "episodes": 10,
+    "mean_return": 74.82,
+    "mean_drag_mm": 21.38,
+    "mean_max_z_mm": 41.4,
+    "mean_success_time_s": 8.61,
+    "min_margin_mm": 2.91,
+    "floor_collisions": 3,
+    "stages": {
+      "success": 10
+    }
+  },
+  {
+    "steps": 500000,
+    "wall_s": 2988.2,
+    "sps": 167.3,
+    "rev_p": 0.0,
+    "success_rate": 1.0,
+    "successes": 10,
+    "episodes": 10,
+    "mean_return": 76.4,
+    "mean_drag_mm": 18.95,
+    "mean_max_z_mm": 42.8,
+    "mean_success_time_s": 8.77,
+    "min_margin_mm": 2.03,
+    "floor_collisions": 0,
+    "stages": {
+      "success": 10
+    }
+  },
+  {
+    "steps": 500000,
+    "wall_s": 2991.9,
+    "sps": 167.1,
+    "rev_p": 0.0,
+    "success_rate": 1.0,
+    "successes": 10,
+    "episodes": 10,
+    "mean_return": 77.62,
+    "mean_drag_mm": 14.94,
+    "mean_max_z_mm": 44.0,
+    "mean_success_time_s": 8.03,
+    "min_margin_mm": 1.24,
+    "floor_collisions": 0,
+    "stages": {
+      "success": 10
+    }
+  }
+]
