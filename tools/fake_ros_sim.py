@@ -165,6 +165,9 @@ if os.environ.get("HOLD_SHIFT_MM"):
     args.hold_shift_mm = float(os.environ["HOLD_SHIFT_MM"])
 if os.environ.get("VISION"):
     args.vision = os.environ["VISION"]
+for _k, _a, _f in (("LOOP_DT", "loop_dt", str), ("EDGE_FAR_DEG", "edge_rot_far_max_deg", float), ("STALL_S", "stall_explore_s", float)):
+    if os.environ.get(_k):
+        setattr(args, _a, _f(os.environ[_k]))  # 이전 실행기(옵션이 있던 판)와 비교할 때만 씀
 if os.environ.get("AIM_MM"):
     args.aim_offset_mm = [float(v) for v in os.environ["AIM_MM"].split(",")]
 # record cube state at end of policy phase by wrapping plan_joint_path (first call during return)

@@ -108,26 +108,14 @@ RELEASE_MIN_JAW_RAD = 0.45  # task.yaml release_min_jaw_rad (시뮬 성공 판�
 # 집게가 큐브 위에 머무는 동안 위 카메라가 큐브를 가려 위치를 갱신할 수 없고 (실물 075512도 면적 30% 미만), 시뮬 하네스에서
 # 정책이 큐브를 다시 집으러 감 (2초: 10회 중 2~3회 성공, 1초: 5~6회. 순수 시뮬은 가림이 없어 다시 집지 않음)
 SUCCESS_HOLD_S = 1.0
-# 조교 답변(12-10 Q5): 성공은 큐브 밑면 전체가 목표 안에 2초 이상 있어야 한다. 실행기는 큐브의 회전(yaw)을 모르므로, 정지 판정에
-# 쓰는 목표 상자를 이만큼 줄일 수 있다 (12.5 mm = 큐브 반폭, 큐브가 목표 축과 나란할 때 밑면 전체가 들어가는 중심 범위). 줄이면
-# 중심만 들어가고 밑면이 걸친 경우에 멈추지 않고 정책을 이어 간다. 기본값 0인 이유 (zpp7 150k, 12-10): 시뮬 참값 위치로는 12.5 mm가
-# 240회 중 215 -> 223으로 좋았지만, 놓을 때 큐브 위치를 집게 FK로 추정하는 하네스에서는 추정이 x로 약 2 mm 어긋나 이미 성공한
-# 큐브를 다시 건드리는 경우가 생겨 37 -> 36/40, 10 mm는 시뮬·하네스 모두 0과 같았다. 정책이 이어 가도 다시 놓은 자리가 여전히
-# 걸치는 경우가 많았다.
-SUCCESS_SHRINK_M = 0.0
-# 12-12 (v16): 멈춤 판정 변형. 큐브 중심이 목표 중앙 16 mm(= 반폭 25 - 9) 밖이면 큐브가 목표 축과 나란해도 밑면이 걸치므로,
-# 바로 멈추지 않고 정책이 다시 쥐어 고칠 기회를 준다. 정책이 놓고 위로 물러나면(EE z > 60 mm) 또는 턱이 3초 열려 있으면 멈춘다.
-# 시뮬 격자(v15 가중치) 1046 -> 1056/1120 (밑면 넘침 52 -> 31). --stop-mode 1이면 이전과 같다.
-STOP_MODE_DEFAULT = 2
+# 성공 정지 판정 (12-12 v16): 큐브 중심이 목표 중앙 16 mm(= 반폭 25 - 9) 안이면 놓은 상태 1초 뒤 멈춘다. 그 밖이면 큐브가 목표 축과
+# 나란해도 밑면이 걸치므로 바로 멈추지 않고, 정책이 놓고 위로 물러나거나(EE z > 60 mm) 턱이 3초 열려 있을 때 멈춘다 (조교 답변 Q5·Q6).
 STOP_FAST_M = 0.009
 STOP_RET_Z_M = 0.060
 STOP_LONG_S = 3.0
-# 12-12 저녁: 실물 정책 루프는 약 16 Hz(60 ms)인데 관절 속도 제한을 고정 dt(50 ms)로 계산하면 관절이 설계 속도(control.yaml)의 83%로만 움직인다.
-# real이면 실제 루프 주기(50~75 ms로 자름)로 계산해 시뮬과 같은 rad/s로 움직인다. hybrid는 큐브 추정이 목표 중심에서 LOOP_DT_NEAR_GOAL_M 밖일 때만
-# real이고 목표 근처(놓기)는 이전과 같아 한 걸음당 움직임이 학습 때와 같다. fixed면 이전 실행기와 같다 (--loop-dt).
-LOOP_DT_MODE_DEFAULT = "hybrid"
+# 관절 속도 제한 주기 (12-12): 실물 정책 루프는 약 16 Hz(60 ms)라, 고정 50 ms로 계산하면 관절이 설계 속도(control.yaml)의 83%로만 움직인다.
+# 실제 루프 주기(50~75 ms로 자름)로 계산해 시뮬과 같은 rad/s로 움직인다.
 LOOP_DT_MAX_S = 0.075
-LOOP_DT_NEAR_GOAL_M = 0.050
 
 # ---- 쥔 큐브 위치 추적 (12-08 실물 시험: 옮기는 동안 손목이 큐브를 가려 위치가 멈추거나 일부만 보여 10~25 mm 밀리면,
 # 정책이 '놓쳤다'고 보고 집게를 풀거나 공중에서 열었다) ----
@@ -162,8 +150,6 @@ HOLD_FIRM_RAD = 0.05
 # v8 모델은 학습 환경에도 같은 행동 범위를 넣어 학습했다 (emb_tp_v4_realft EE_CMD_Z_MAX_M=0.09, 집게 높이가 90 mm를 넘으면
 # 1 cm당 0.02 감점도 함께 줌). 정책 입장에서는 작업 공간 한계(ee_ws)와 같은 행동 범위이고, 실행기만의 보정이 아님
 EE_CMD_Z_MAX_M = 0.090
-# 정책에 보여 줄 목표를 옮기는 조준 보정 (정책 좌표 mm). 시뮬 이득이 작아 기본은 끔 (--aim-offset-mm로 시험)
-AIM_OFFSET_MM = (0.0, 0.0)
 # 오른쪽(-y) 가장자리 큐브 보정 (12-09 시뮬): 큐브가 정책 좌표 y < -45 mm에 있으면 정책이 큐브 위에서 머뭇거리는 일이 잦다
 # (y -60~-45 mm 성공 24/40, -45~-35 mm 39/40). 큐브를 확인한 뒤 장면(작업판 = 큐브 + 목표)을 어깨 회전축 중심으로
 # 필요한 만큼만 더 돌려 정책에는 큐브가 y = EDGE_ROT_TARGET_Y_M에 있는 것처럼 보여 준다 (가상 shoulder_pan 보정과 같은 방식).
@@ -172,49 +158,11 @@ AIM_OFFSET_MM = (0.0, 0.0)
 # 학습 큐브의 25%를 y -60~-45 mm에 배치). 작업판 회전 보정([CALIB])처럼 학습과 실물에 공통인 관측 좌표 변환
 EDGE_ROT_TARGET_Y_M = -0.040
 EDGE_ROT_MAX_RAD = 0.045
-# 12-11: 먼 쪽(정책 좌표 x >= 315 mm) 오른쪽 가장자리 큐브만 회전 상한을 키운다. 먼 오른쪽 끝(작업판 (330, -55~-60) mm)에서
-# 2.58°로는 정책이 큐브 위 90 mm 높이 상한·pitch 하한에 걸려 멈추는 일이 많다 (접힌 자세 시작 시뮬 고정 자리 72회: 2.58° 36, 먼 쪽 4.0° 42;
-# 하네스 먼 오른쪽 12자리 x 5번: fold2 40/60, fold3 46/60). 먼 구석 80·가장자리 80 결과는 2.58°와 같거나 1회 많다. 0이면 fold2와 같다.
-EDGE_ROT_FAR_X_M = 0.315
-EDGE_ROT_FAR_MAX_RAD = 0.0700
-# 멈춤 탐색 (12-11 시뮬·하네스·실물 ddd4 분석): 큐브가 먼 오른쪽 구석(x 320~335, y -60~-45 mm)에 있으면 결정적 정책(평균 행동)이
-# 큐브 위에서 '더 위로 + 집게를 더 눕혀' 행동을 내는데, 둘 다 범위(높이 상한 90 mm·pitch 하한 0.52)에 막혀 같은 자세에 고정된다
-# (잡음 없는 시뮬도 같은 자리에서 30초 동안 멈춤, 실물 ddd4 trial_025623은 큐브 위 45 mm에서 10초 멈춤). 관측 잡음·높이 상한을 바꿔도
-# 빠져나오지 못한다. SAC 정책은 평균과 표준편차를 함께 내는 확률 정책이고 학습도 이 분포에서 행동을 뽑아 했으므로, 집게가 열린 채
-# (쥐지 않음) EE가 STALL_WINDOW_S 동안 STALL_MOVE_M 안에 머물면 다음 STALL_EXPLORE_S 동안만 정책 분포에서 행동을 뽑는다
-# (집게를 닫기 시작하면 바로 평균 행동으로 돌아감). 항상 분포에서 뽑으면 시뮬 현실 조건 320회 291 -> 279로 정밀도가 떨어지고,
-# 멈췄을 때만 뽑으면 291 -> 291 그대로다.
-STALL_WINDOW_S = 1.0
-STALL_MOVE_M = 0.003
-STALL_JAW_OPEN_RAD = 0.40   # 이보다 열려 있어야 멈춤으로 본다 (쥐는 중·쥔 상태는 제외)
-STALL_GRASP_RAD = 0.35      # 탐색 중 턱이 이보다 닫히면 탐색을 끝낸다
-STALL_EXPLORE_S = 3.0       # 0이면 끔 (--stall-explore-s)
 # 관절 상태 구독 대기열 깊이 (12-11 실물 ddd4 분석): arm_io_node는 관절 상태를 20 Hz로 보내는데, 실행기 정책 루프는 카메라·탐지·기록
 # 때문에 약 16 Hz로 돌고 루프마다 spin_once로 메시지를 하나만 꺼낸다. 깊이가 10이면 대기열이 늘 가득 차서 정책이 약 0.5초 전 관절값을 본다
 # (실물 v11 기록: 명령보다 측정값이 0.65~0.76초 늦음. 하네스에 같은 대기열을 넣으면 0.67초로 같아지고, 처음 집기 4~9초·성공 정지 17~20초로
 # 실물처럼 느려짐). 깊이 1이면 가장 최근 메시지만 남아 지연이 약 0.1초로 줄어든다. --js-queue-depth 10이면 v11과 같다
 JS_QUEUE_DEPTH = 1
-# 중력 처짐 보정 (12-11 실물 ddd4 분석, 조교 답변: ROS2 기반에서 중력 처짐 등 입력·출력 오차를 일괄 보정하는 것은 허용):
-# 실물 서보는 같은 명령에서 시뮬보다 shoulder_lift 약 +0.03, elbow 약 +0.02, wrist_flex 약 +0.006 rad 처진다 (시뮬 서보는 0.0005 rad).
-# 처짐 = SAG_K * 중력 토크 + SAG_C (ddd4 21회 회귀, 토크는 관측 범위 안으로 자름, 결과는 0~SAG_MAX_RAD).
-# 중력 토크는 시뮬 모델에서 맞춘 근사식 (R2 0.999): GRAV_W @ [cos a, sin a, cos(a+b), sin(a+b), cos(a+b+c), sin(a+b+c), 1], a=lift b=elbow c=wrist_flex
-SAG_COMP = False
-GRAV_W = np.array([[-0.08599, -0.40211, -0.33556, -0.01226, -0.11665, -0.00059, 0.00009],
-                   [-0.00006, 0.00009, -0.33556, -0.01226, -0.11665, -0.00059, 0.00009],
-                   [-0.00006, 0.00009, 0.00006, 0.00013, -0.11665, -0.00059, 0.00009]])
-SAG_K = np.array([-0.049, -0.20, -0.12])
-SAG_C = np.array([0.002, -0.051, -0.004])
-SAG_TAU_LO = np.array([-0.69, -0.43, -0.10])
-SAG_TAU_HI = np.array([0.03, -0.29, -0.05])
-SAG_MAX_RAD = 0.06
-
-
-def predicted_sag(q: np.ndarray) -> np.ndarray:
-    """shoulder_lift, elbow_flex, wrist_flex의 예상 정지 처짐 (rad, 시뮬 관절 기준)."""
-    a, b, c = float(q[1]), float(q[2]), float(q[3])
-    f = np.array([np.cos(a), np.sin(a), np.cos(a + b), np.sin(a + b), np.cos(a + b + c), np.sin(a + b + c), 1.0])
-    tau = np.clip(GRAV_W @ f, SAG_TAU_LO, SAG_TAU_HI)
-    return np.clip(SAG_K * tau + SAG_C, 0.0, SAG_MAX_RAD)
 # 처음 큐브 탐지는 YOLO로 한다 (과제 공지: 처음 객체 탐지를 OpenCV만으로 하면 안 되고, YOLO 탐지 + OpenCV 전처리·후처리는 가능).
 # 접힌 자세에서 YOLO가 시작 구역 안의 큐브 박스를 찾으면, 같은 프레임의 그 박스 안에서만 HSV로 큐브 윗면 중심을 보정한다 (후처리).
 # 연속 OBSERVE_FRAMES장이 같은 자리면 확정한다. 정책 중에는 이렇게 확정한 큐브를 HSV로 추적한다 (확정 위치에서 80 mm 안의 검출만 사용).
@@ -374,8 +322,6 @@ class PolicyController:
         self.ctrl = yaml.safe_load(ctrl_path.read_text(encoding="utf-8"))
         self.manifest = json.loads(man_path.read_text(encoding="utf-8"))
         self.policy = NumpyPolicy(w_path)
-        self.stall_explore_s = 0.0  # run_ros2_live에서 --stall-explore-s로 정함 (자체 시험은 끔)
-        self.stall_hist, self.stall_left, self.stall_count = [], 0, 0
 
         self.action_mode = self.manifest["action_mode"]
         self.joint_names = list(self.ctrl["joint_names"])
@@ -392,8 +338,6 @@ class PolicyController:
         self.kin = ArmKinematics(self.q_low, self.q_high)
         self.goal_center = np.array(self.manifest["goal_center_m"], dtype=np.float64)
         self.goal_half_width = np.array(self.manifest.get("goal_half_width_m", [0.025, 0.025]), dtype=np.float64)
-        # 정책 관측에만 쓰는 조준 보정 (성공 판정과 화면 표시는 goal_center 그대로)
-        self.aim_offset = np.zeros(3, dtype=np.float64)
         self.ee_z_cmd_max = EE_CMD_Z_MAX_M
         self.ee_ws_low = np.array(self.ctrl["ee_ws_low"], dtype=np.float64)
         self.ee_ws_high = np.array(self.ctrl["ee_ws_high"], dtype=np.float64)
@@ -440,9 +384,6 @@ class PolicyController:
         self.ee_cmd = ee_xyz.copy()
         self.pitch_cmd = float(np.clip(np.arcsin(np.clip(-ee_app[2], -1.0, 1.0)), self.ee_pitch_low, self.ee_pitch_high))
         self.prev_action = np.zeros(self.act_dim, dtype=np.float64)
-        self.stall_hist = []
-        self.stall_left = 0
-        self.stall_count = 0
 
     def build_obs(self, q: np.ndarray, qd: np.ndarray, cube_xy: np.ndarray) -> np.ndarray:
         q_norm = 2.0 * (q - self.obs_q_low) / (self.obs_q_high - self.obs_q_low) - 1.0
@@ -456,7 +397,7 @@ class PolicyController:
         cube_xy_norm = (cube_xy - self.xy_center) / self.xy_half
         cube_rel_ee_xy = (cube_xy - ee_xyz[:2]) / 0.15
         cube_rel_gap_xy = (cube_xy - gap_mid_xyz[:2]) / 0.15
-        gc = self.goal_center + self.aim_offset
+        gc = self.goal_center
         goal_rel_ee_xyz = (gc - ee_xyz) / 0.20
         goal_rel_cube_xy = (gc[:2] - cube_xy) / 0.20
         w_g = float(np.min(self.goal_half_width))
@@ -472,27 +413,7 @@ class PolicyController:
 
     def step(self, q: np.ndarray, qd: np.ndarray, cube_xy: np.ndarray, dt: float | None = None) -> tuple[np.ndarray, np.ndarray]:
         obs = self.build_obs(q, qd, cube_xy)
-        sample = False
-        if self.stall_explore_s > 0.0 and self.policy.log_std is not None:
-            ee_now, _, _, _ = self.kin.fk(q[:5])
-            n_win = max(2, int(round(STALL_WINDOW_S * self.hz)))
-            self.stall_hist = (self.stall_hist + [ee_now.copy()])[-n_win:]
-            jaw = float(q[5])
-            if self.stall_left > 0 and jaw < STALL_GRASP_RAD:
-                self.stall_left = 0  # 집게를 닫기 시작함: 평균 행동으로 쥔다
-            if self.stall_left <= 0 and len(self.stall_hist) == n_win and jaw > STALL_JAW_OPEN_RAD:
-                spread = float(np.max(np.linalg.norm(np.asarray(self.stall_hist) - self.stall_hist[-1], axis=1)))
-                if spread < STALL_MOVE_M:
-                    self.stall_left = int(round(self.stall_explore_s * self.hz))
-                    self.stall_count += 1
-                    self.stall_hist = []
-                    print(f"[EXPLORE] 정책이 {STALL_WINDOW_S:.0f}초 동안 같은 자리(EE {ee_now[0]*1000:.0f}, {ee_now[1]*1000:+.0f}, "
-                          f"{ee_now[2]*1000:.0f} mm)에 멈춰 있어, {self.stall_explore_s:.0f}초 동안 SAC 정책 분포에서 행동을 뽑습니다 "
-                          f"({self.stall_count}번째, 끄려면 --stall-explore-s 0)", flush=True)
-            if self.stall_left > 0:
-                sample = True
-                self.stall_left -= 1
-        act = self.policy.predict(obs, sample=sample).astype(np.float64)
+        act = self.policy.predict(obs, sample=False).astype(np.float64)
         grip_target = float(GRIP_LOW_RAD + 0.5 * (act[-1] + 1.0) * (GRIP_HIGH_RAD - GRIP_LOW_RAD))
         if self.action_mode == "ee_delta":
             ee_act, _, _, _ = self.kin.fk(q[:5])
@@ -544,18 +465,8 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         print(f"[CALIB] 작업판 회전 {np.degrees(-alpha):+.2f} deg (보정점 {n_pts}개) -> 가상 shoulder_pan 보정 {np.degrees(alpha):+.2f} deg, "
               f"남는 이동 ({resid[0]*1000:+.1f}, {resid[1]*1000:+.1f}) mm")
     ctrl.set_board_alignment(alpha)
-    aim_mm = getattr(args, "aim_offset_mm", list(AIM_OFFSET_MM))
-    ctrl.aim_offset[:2] = np.array(aim_mm, dtype=np.float64) * 1e-3
     ctrl.ee_z_cmd_max = max(0.0, float(getattr(args, "ee_z_max_mm", EE_CMD_Z_MAX_M * 1000.0))) * 1e-3
-    ctrl.stall_explore_s = max(0.0, float(getattr(args, "stall_explore_s", STALL_EXPLORE_S)))
-    if ctrl.stall_explore_s > 0.0 and ctrl.policy.log_std is None:
-        print("[주의] actor_weights.npz에 표준편차 층(Wls)이 없어 멈춤 탐색을 쓸 수 없습니다 (항상 평균 행동).")
-        ctrl.stall_explore_s = 0.0
-    print(f"[CALIB] 멈춤 탐색: {'끔' if ctrl.stall_explore_s <= 0 else f'집게가 열린 채 {STALL_WINDOW_S:.0f}초 동안 {STALL_MOVE_M*1000:.0f} mm 안에 머물면 {ctrl.stall_explore_s:.0f}초 동안 정책 분포에서 행동을 뽑음'}")
     print(f"[CALIB] 정책 EE 명령 높이 상한: {'끔' if ctrl.ee_z_cmd_max <= 0 else f'{ctrl.ee_z_cmd_max*1000:.0f} mm'}")
-    if np.any(ctrl.aim_offset != 0.0):
-        print(f"[CALIB] 조준 보정: 정책에는 목표를 ({aim_mm[0]:+.1f}, {aim_mm[1]:+.1f}) mm 옮겨 보여 줍니다 "
-              "(관절 정지 마찰 때문에 놓는 위치가 목표보다 앞(-x)·왼쪽(+y)으로 치우치는 것을 상쇄; 끄려면 --aim-offset-mm 0 0)")
     if "goal_center_robot_xy" in h_raw:
         g_robot = np.array(h_raw["goal_center_robot_xy"], dtype=np.float64)
         ctrl.goal_center[:2] = ctrl.to_virtual_xy(g_robot)
@@ -653,8 +564,6 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         latest_q = q_now
         last_q_time = now
 
-    sag_comp = bool(getattr(args, "sag_comp", SAG_COMP))
-    print(f"[CALIB] 중력 처짐 보정: {'켬 (정책 명령의 lift/elbow/wrist_flex를 예상 처짐만큼 미리 빼서 보냄)' if sag_comp else '끔'}")
     js_depth = max(1, int(getattr(args, "js_queue_depth", JS_QUEUE_DEPTH)))
     node.create_subscription(JointState, "/real/joint_states", _on_js, js_depth)
     print(f"[CALIB] 관절 상태 구독 대기열 깊이 {js_depth}" + (" (가장 최근 관절값만 씀)" if js_depth == 1 else " (v11과 같음: 루프가 느리면 오래된 관절값을 볼 수 있음)"))
@@ -677,8 +586,6 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
     def _publish(q_cmd: np.ndarray):
         """정책 명령: 학습 관절 한계로 자른 뒤 실물 엔코더 기준으로 바꿔 보낸다."""
         q_out = np.asarray(q_cmd, dtype=np.float64).copy()
-        if sag_comp:
-            q_out[1:4] -= predicted_sag(q_out)
         _send_real(np.clip(q_out, ctrl.q_low, ctrl.q_high) + ctrl.real_minus_sim)
 
     def _publish_raw(q_sim: np.ndarray):
@@ -1032,9 +939,6 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         edge_max_deg = max(0.0, float(getattr(args, "edge_rot_max_deg", np.degrees(EDGE_ROT_MAX_RAD))))
         if policy_unfold and not bool(ctrl.manifest.get("virt_edge", False)):
             edge_max_deg = 0.0  # 가장자리 회전 없이 학습한 모델
-        _edge_far_deg = max(0.0, float(getattr(args, "edge_rot_far_max_deg", np.degrees(EDGE_ROT_FAR_MAX_RAD))))
-        if edge_max_deg > 0.0 and _edge_far_deg > edge_max_deg and float(cube_xy0[0]) >= EDGE_ROT_FAR_X_M:
-            edge_max_deg = _edge_far_deg  # 먼 쪽 큐브: 회전 상한을 키움 (학습 환경 VIRT_MAX_FAR과 같은 규칙)
         edge_vr = edge_rotation_rad(cube_xy0, float(getattr(args, "edge_rot_target_y_mm", EDGE_ROT_TARGET_Y_M * 1000.0)) * 1e-3,
                                     np.deg2rad(edge_max_deg))
 
@@ -1083,20 +987,15 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
         hold_state["on"] = False
         q_cmd_prev = latest_q.copy()
         yolo_ref = [] if by_yolo else None
-        success_shrink = max(0.0, float(getattr(args, "success_shrink_mm", SUCCESS_SHRINK_M * 1000.0))) * 1e-3
         area_gate = float(getattr(args, "area_gate", AREA_GATE_RATIO))
         slip_restore_s = max(0.0, float(getattr(args, "slip_restore_s", SLIP_RESTORE_S)))
         print(f"[CALIB] 가림 처리: 쥐기 전 검출 면적이 기준의 {area_gate*100:.0f}% 미만이면 위치를 갱신하지 않음, "
               f"빈 집게 복구 {'끔' if slip_restore_s <= 0 else f'{slip_restore_s:.1f}s 안에 빠지면 쥐기 전 위치로'}", flush=True)
-        dt_mode = str(getattr(args, "loop_dt", LOOP_DT_MODE_DEFAULT))
-        real_dt = dt_mode in ("real", "hybrid")
         t_loop_prev = None
-        print(f"[CALIB] 관절 속도 제한 주기: {'실제 루프 주기 (' + format(dt * 1000, '.0f') + '~' + format(LOOP_DT_MAX_S * 1000, '.0f') + ' ms)' + (', 큐브가 목표 ' + format(LOOP_DT_NEAR_GOAL_M * 1000, '.0f') + ' mm 안이면 고정 ' + format(dt * 1000, '.0f') + ' ms' if dt_mode == 'hybrid' else '') if real_dt else '고정 ' + format(dt * 1000, '.0f') + ' ms'}", flush=True)
+        print(f"[CALIB] 관절 속도 제한 주기: 실제 루프 주기 ({dt * 1000:.0f}~{LOOP_DT_MAX_S * 1000:.0f} ms)", flush=True)
         while not stop_flag and time.monotonic() < t_deadline:
             t_loop = time.monotonic()
-            step_dt = float(np.clip(t_loop - t_loop_prev, dt, LOOP_DT_MAX_S)) if (real_dt and t_loop_prev is not None) else dt
-            if dt_mode == "hybrid" and last_valid_xy is not None and float(np.linalg.norm(last_valid_xy - ctrl.goal_center[:2])) <= LOOP_DT_NEAR_GOAL_M:
-                step_dt = dt  # 목표 근처(놓기): 한 걸음당 관절 움직임을 학습 때와 같게
+            step_dt = float(np.clip(t_loop - t_loop_prev, dt, LOOP_DT_MAX_S)) if t_loop_prev is not None else dt
             t_loop_prev = t_loop
             rclpy.spin_once(node, timeout_sec=0.005)
             bgr, det = _grab_track() if yolo_track else _grab()
@@ -1183,10 +1082,10 @@ def run_ros2_live(args, ctrl: PolicyController, dry_run: bool = False) -> None:
             was_holding = was_holding or hold_steps >= int(0.5 * ctrl.hz)
             # 가장자리 보정으로 장면을 돌렸으면 목표 상자 축도 같이 돌아가 있으므로 되돌려서 판정한다
             d_goal = _rot2(-edge_vr) @ (last_valid_xy - ctrl.goal_center[:2])
-            in_goal = bool(np.all(np.abs(d_goal) <= ctrl.goal_half_width - success_shrink))
+            in_goal = bool(np.all(np.abs(d_goal) <= ctrl.goal_half_width))
             release_steps = release_steps + 1 if (was_holding and in_goal and latest_q[5] >= RELEASE_MIN_JAW_RAD) else 0
             stop_ok = release_steps >= int(SUCCESS_HOLD_S * ctrl.hz)
-            if stop_ok and int(getattr(args, "stop_mode", STOP_MODE_DEFAULT)) == 2:
+            if stop_ok:
                 fast = bool(np.all(np.abs(d_goal) <= ctrl.goal_half_width - STOP_FAST_M))
                 ee_z_now = float(ctrl.kin.fk(latest_q[:5])[0][2])
                 stop_ok = fast or ee_z_now > STOP_RET_Z_M or release_steps >= int(STOP_LONG_S * ctrl.hz)
@@ -1261,8 +1160,6 @@ def main() -> None:
     p.add_argument("--duration", type=float, default=30.0)
     p.add_argument("--auto-start", action="store_true", help="Skip the Enter confirmation (folded start -> observe cube -> unfold -> RL)")
     p.add_argument("--no-success-stop", action="store_true", help="Keep running the policy for the full --duration even after a detected success")
-    p.add_argument("--success-shrink-mm", type=float, default=SUCCESS_SHRINK_M * 1000.0,
-                   help="성공 정지 판정용 목표 상자를 이만큼 줄인다 mm (밑면 전체가 목표 안인지 보수적으로 판정)")
     p.add_argument("--area-gate", type=float, default=AREA_GATE_RATIO,
                    help="쥐기 전 카메라 위치 갱신에 필요한 검출 면적 비율 (기준 면적 대비, 12-18 이전 키트는 0.6)")
     p.add_argument("--vision", choices=("yolo_hsv", "yolo"), default=VISION_MODE_DEFAULT,
@@ -1271,29 +1168,16 @@ def main() -> None:
                    help="--vision yolo 일 때 쥐기 전 YOLO 박스 중심으로 큐브 위치를 갱신할지 (off = 12-19 fold8 실물처럼 처음 확정 위치 유지)")
     p.add_argument("--slip-restore-s", type=float, default=SLIP_RESTORE_S,
                    help="쥔 뒤 이 시간 안에 빈 집게가 되면 쥐기 전 카메라 위치로 되돌림 (0이면 끔)")
-    p.add_argument("--loop-dt", choices=("real", "hybrid", "fixed"), default=LOOP_DT_MODE_DEFAULT,
-                   help="Joint speed limit period in the policy loop: real = measured loop period (50-75 ms), hybrid = real except within 50 mm of the goal, fixed = 1/hz (previous runner)")
-    p.add_argument("--stop-mode", type=int, default=STOP_MODE_DEFAULT, choices=(1, 2),
-                   help="성공 정지 판정: 1 = 중심이 목표 안 + 턱 1초 열림, 2 = 중심이 목표 중앙 16 mm 밖이면 정책이 물러나거나 3초 열릴 때까지 이어 감")
     p.add_argument("--no-return-home", action="store_true", help="Stay where the policy ended instead of returning to the folded start pose")
     p.add_argument("--show", action="store_true", help="Show live OpenCV window during run")
     p.add_argument("--no-record", action="store_true", help="Disable automatic MP4 & CSV logging in logs/")
     p.add_argument("--no-board-align", action="store_true", help="Disable the board-yaw virtual shoulder_pan alignment")
-    p.add_argument("--sag-comp", dest="sag_comp", action="store_true", default=SAG_COMP,
-                   help="Pre-compensate real servo gravity sag on policy joint commands")
-    p.add_argument("--no-sag-comp", dest="sag_comp", action="store_false", help="Disable gravity sag compensation")
     p.add_argument("--js-queue-depth", type=int, default=JS_QUEUE_DEPTH,
                    help="Queue depth of the /real/joint_states subscription (1 = always the newest joint state; 10 = v11 behaviour)")
-    p.add_argument("--stall-explore-s", type=float, default=STALL_EXPLORE_S,
-                   help="Seconds of SAC-distribution sampling after the policy stalls with an open gripper (0 = always deterministic)")
     p.add_argument("--ee-z-max-mm", type=float, default=EE_CMD_Z_MAX_M * 1000.0,
                    help="정책 EE 명령 높이 상한 mm (0이면 끔; 기본 90)")
-    p.add_argument("--aim-offset-mm", type=float, nargs=2, default=list(AIM_OFFSET_MM), metavar=("DX", "DY"),
-                   help="정책에 보여 줄 목표를 이만큼 옮긴다 (정책 좌표 mm, 놓는 위치 편향 보정; 0 0이면 끔)")
     p.add_argument("--edge-rot-max-deg", type=float, default=float(np.degrees(EDGE_ROT_MAX_RAD)),
                    help="오른쪽(-y) 가장자리 큐브 가상 회전 최대 각도 deg (0이면 끔; 기본 2.58)")
-    p.add_argument("--edge-rot-far-max-deg", type=float, default=float(np.degrees(EDGE_ROT_FAR_MAX_RAD)),
-                   help="Edge rotation limit for far cubes (policy x >= 315 mm); 0 or <= --edge-rot-max-deg keeps the previous behaviour")
     p.add_argument("--edge-rot-target-y-mm", type=float, default=EDGE_ROT_TARGET_Y_M * 1000.0,
                    help="가장자리 보정 후 정책에 보일 큐브 y mm (기본 -40)")
     args = p.parse_args()

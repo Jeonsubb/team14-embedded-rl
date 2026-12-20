@@ -26,7 +26,7 @@ SAC로 학습한 정책 하나가 접힌 자세에서 팔을 펴는 동작부터
 | 실물 키트 | [`jetson_kit_fold9/`](jetson_kit_fold9) (fold9 A 키트) |
 | 정책 | `hs_c`: 48차원 관측 → 256 → 256 → 5차원 행동 MLP. Jetson에서는 NumPy로 계산한다 (`models/actor_weights.npz`) |
 | 큐브 인식 | YOLO가 큐브를 찾고, YOLO 박스 안에서 HSV로 큐브 윗면 중심을 보정한 뒤 호모그래피로 로봇 좌표로 바꾼다 |
-| 실행 옵션 | `--loop-dt real --edge-rot-far-max-deg 0` (검사 4회 모두 같은 옵션) |
+| 실행기 | 정책 출력을 IK로 관절 명령으로 바꾼다. 그 밖에는 입력 보정, 학습과 같은 행동 범위 제한, 쥔 동안 조임 제한(서보 보호), 성공 뒤 정지만 한다. 검사 4회 모두 같은 명령으로 실행한다 |
 | 실행 순서 | [`jetson_kit_fold9/JETSON_GUIDE.md`](jetson_kit_fold9/JETSON_GUIDE.md) 맨 위 "검사용 최종 실행" |
 
 ## 시스템 구조
@@ -63,7 +63,7 @@ flowchart LR
 git clone https://github.com/Jeonsubb/team14-embedded-rl.git
 cd team14-embedded-rl/jetson_kit_fold9
 python3 jetson_runner.py --mode ros2 --camera csi --hsv-config config/hsv_active.yaml \
-    --homography homography.json --loop-dt real --edge-rot-far-max-deg 0 --show
+    --homography homography.json --show
 ```
 
 **시뮬레이션 재현 (공식 Seed 0~9, 접힌 자세 시작).** SB3 모델 파일 `policy/hs_c.zip`은 용량 때문에 저장소에 없고 제출 코드 zip에 들어 있다.
@@ -125,9 +125,10 @@ A와 B는 같은 자리에 큐브를 번갈아 놓고 비교했다. B가 진 이
 ## 과제 규정 준수
 
 - 접근부터 해제까지 모든 관절 명령을 정책 신경망 하나가 결정한다. 증류에 쓴 선생 규칙은 학습 데이터를 만들 때만 썼다.
+- 실행기에는 정책 행동을 바꾸는 규칙이 없다. 한 번도 켜지지 않은 멈춤 탐색과 꺼 두었던 보정 옵션(먼 쪽 회전 확대, 조준 보정, 중력 처짐 보정 등)은 코드에서 지웠다.
 - Actor 입력에는 실물에서 얻을 수 있는 값만 넣는다. 시뮬레이터 내부 상태는 Critic과 보상에만 쓴다.
 - 처음 탐지는 항상 YOLO가 한다. HSV는 YOLO 박스 주변(각 변 25% 여유) 안에서만 중심 보정에 쓴다 (조교 답변 Q8).
-- 가장자리 큐브 좌표 회전은 학습과 같은 최대 2.58°만 쓴다 (`--edge-rot-far-max-deg 0`, 조교 답변 Q11).
+- 가장자리 큐브 좌표 회전은 학습과 같은 최대 2.58°만 쓴다 (조교 답변 Q11).
 - 공식 평가 Seed 0~9는 최종 검증에만 썼다. 모델 선택에는 개발용 시드만 썼다.
 - 실물 `wrist_roll`은 카메라 선이 감기지 않는 양수 구간(+1.04~+2.19 rad)만 명령한다.
 - 검사 4회는 같은 키트, 같은 옵션으로 실행한다 (조교 답변 Q1).
