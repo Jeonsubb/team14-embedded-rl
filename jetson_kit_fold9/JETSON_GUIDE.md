@@ -1,5 +1,42 @@
 # Lab 410 Jetson 실물 로봇팔 실행 가이드 (V4 — 48D Pure NumPy RL)
 
+## ★ 검사용 최종 실행 (2026-12-20 확정, 이 키트 = 최종 A 키트)
+
+- 2026-12-20 Lab 410 실물 47회 중 42회 성공한 설정이다. 검사 4회 모두 이 키트와 아래 옵션을 그대로 쓴다 (조교 답변 Q1).
+- 정책은 `models/actor_weights.npz`(hs_c)이다. `--weights` 옵션은 붙이지 않는다.
+- 큐브는 YOLO가 찾고, YOLO 박스 안에서 HSV로 윗면 중심을 보정한다. 그래서 `config/hsv_active.yaml`이 꼭 있어야 한다(없으면 `[ABORT]`).
+
+```bash
+# 0) 키트 받기 (처음이면 git clone https://github.com/Jeonsubb/team14-embedded-rl.git)
+cd ~/team14-embedded-rl && git pull
+cd ~/team14-embedded-rl/jetson_kit_fold9
+
+# 1) 카메라 보정 파일: 12-20 시험과 같이 12-08 측정값을 쓴다
+cp config/homography_lab410_20261208.json homography.json
+
+# 2) 터미널 1: 서보 노드 (끝날 때까지 켜 둔다)
+source ~/ros2_base/install/setup.bash && python3 arm_io_node.py --joints config/joints.yaml
+
+# 3) 터미널 2: 팔을 손으로 완전히 접은 뒤 토크 ON
+source ~/ros2_base/install/setup.bash && source ~/week7/.venv/bin/activate
+ros2 service call /robot/set_torque std_srvs/srv/SetBool "{data: true}"
+
+# 4) 큐브 색(HSV) 저장: 그날 조명에서 한 번. 파란 큐브만 하얗게 맞춘 뒤 s 저장, q 종료
+python3 test_camera_and_detector.py --camera csi --detector opencv --tune-hsv --save-hsv config/hsv_active.yaml
+
+# 5) 실행: 회차마다 같은 명령. "[확인] ... Enter"가 뜨면 시작 신호에 맞춰 Enter
+python3 jetson_runner.py --mode ros2 --camera csi --hsv-config config/hsv_active.yaml \
+    --homography homography.json --loop-dt real --edge-rot-far-max-deg 0 --show
+
+# 6) 끝나면 팔을 손으로 받친 채 토크 OFF, 터미널 1은 Ctrl+C
+ros2 service call /robot/set_torque std_srvs/srv/SetBool "{data: false}"
+```
+
+- 실행 화면에 `[VISION] YOLO + OpenCV` 줄이 나오는지 확인한다. `[OBSERVE] 큐브 (x, y) mm` 좌표가 시작 구역(x 270~330, y −60~+60 mm)을 크게 벗어나면 카메라나 작업판이 움직인 것이므로, 아래 Step 4의 5점 보정을 다시 한다.
+- 이상하게 움직이면 터미널 2에서 바로 `Ctrl+C`를 누른다. `wrist_roll`에 음수를 명령하지 않는다. Jetson에서 `pip install opencv-python`·`pip install torch`를 실행하지 않는다.
+
+---
+
 > **이 문서만 위에서 아래로 명령어를 복사·붙여넣기하면**
 > 키트 받기 → 환경 점검 → 서보 영점 확인 → 카메라/검출기 확인 → 60초 5점 보정 → 토크 OFF 드라이런 → 실물 로봇팔 구동 → 실행 영상/CSV 확인까지 한 번에 완료할 수 있습니다.
 >

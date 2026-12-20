@@ -24,3 +24,6 @@ tensorboard/
 !jetson_kit/models/*.pt
 !jetson_kit_fold/models/*.npz
 !jetson_kit_fold/models/*.pt
+
+# sim_fold/eval_final.sh links the MuJoCo models here at run time
+sim_fold/models
