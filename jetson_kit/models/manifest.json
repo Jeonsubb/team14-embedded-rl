@@ -17,6 +17,9 @@
     0.025,
     0.025
   ],
-  "max_export_diff": 3.933906555175781e-06,
-  "source_model": "emb_tp_v4_realft/runs/v4_realft_zpp7/ckpt_150000.zip"
+  "max_export_diff": 3.0100345611572266e-06,
+  "source_model": "emb_tp_v4_realft/runs/distill/dst8_0.zip",
+  "log_std_head": "Wls/bls in actor_weights.npz (SAC actor.log_std of the same checkpoint, added 2026-12-11 by emb_tp_v4_realft/add_logstd.py); used only by the runner stall exploration",
+  "distill_note": "2026-12-11 night: dst8_0 = dst7_3 (v15 weights) distilled again from teacher = dst7_3 + rules (emb_tp_v4_realft/distill_tools/edge_expert.py, mode 7 with EX_X0=0.25 EX_E7_RES=2 EX_RG_BX=0.007): (a) grasp-centering residual everywhere outside the right-edge region (KR 0.3 toward the open-jaw midpoint + 7 mm x, jaw open, within 30 mm, EE below 70 mm); (b) right-side recovery region widened to policy-frame x>=0.25 (open jaw above 72 mm -> back to 55 mm, pitch 0.70); (c) descend to 32 mm when hovering above the cube (open jaw, within 10 mm, EE above 45 mm, right-side region). Students only see the original observation. States: v14/v15 recordings + rec_t8m/rec_t8c/rec_t8off/rec_t8fold recorded with the teacher; 20000 steps, seed 0, init dst7_3.",
+  "runner_note": "2026-12-12 evening: jetson_runner.py --loop-dt hybrid (default). The real policy loop runs at about 16 Hz (60 ms), but the joint speed limit was computed with a fixed dt = 1/hz, so joints moved at only 83% of control.yaml max_velocity_rad_s. Now the measured loop period (clipped to 50-75 ms) is used while the cube estimate is more than 50 mm from the goal center; near the goal (placing) it stays 1/hz so the per-step motion matches training. --loop-dt real = measured period everywhere, --loop-dt fixed = previous runner. | 2026-12-11 night: jetson_runner.py --stop-mode 2 (default): if the cube center estimate is outside the central 16 mm of the goal, keep running the policy until the EE rises above 60 mm or the jaw stays open 3 s."
 }

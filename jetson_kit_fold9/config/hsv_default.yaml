@@ -1,0 +1,9 @@
+# Default HSV color range for OpenCV cube detection (0<=H<=179, 0<=S<=255, 0<=V<=255)
+# Lab 410 blue cube (cube2), measured 2026-12-08 (lab410_shared_data hsv_run1/run2): H 93-119, S >= 87-90, V 45-215.
+# V upper bound widened to 255 for brighter lighting. All lab410 1080p/640p stills detected, no false positives on the board.
+# Re-tune on test day if lighting differs:
+#   python3 test_camera_and_detector.py --camera csi --detector opencv --tune-hsv --save-hsv config/hsv_active.yaml
+hsv_ranges:
+  - low: [93, 90, 45]
+    high: [119, 255, 255]
+min_area_px: 60.0
