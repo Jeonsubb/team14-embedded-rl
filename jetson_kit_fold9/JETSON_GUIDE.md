@@ -2,7 +2,8 @@
 
 ## ★ 검사용 최종 실행 (2026-12-20 확정, 이 키트 = 최종 A 키트)
 
-- 2026-12-20 Lab 410 실물 47회 중 42회 성공한 설정이다. 검사 4회 모두 이 키트와 아래 옵션을 그대로 쓴다 (조교 답변 Q1).
+- 2026-12-20 Lab 410 실물 47회 중 42회 성공한 설정이다. 검사 4회 모두 이 키트와 아래 명령을 그대로 쓴다 (조교 답변 Q1).
+- 12-20 저녁에 실행기에서 쓰지 않는 규칙을 모두 지웠다: 멈춤 탐색(94회 동안 한 번도 켜지지 않음), 먼 쪽 가장자리 회전 4.0°, 조준 보정, 중력 처짐 보정, 성공 판정 상자 줄이기, 루프 주기 hybrid·fixed. 12-20 시험 옵션(`--loop-dt real --edge-rot-far-max-deg 0`)이 이제 고정 동작이라 명령에서 뺀다. 이 두 옵션을 붙이면 `unrecognized arguments` 오류로 시작하지 않는다.
 - 정책은 `models/actor_weights.npz`(hs_c)이다. `--weights` 옵션은 붙이지 않는다.
 - 큐브는 YOLO가 찾고, YOLO 박스 안에서 HSV로 윗면 중심을 보정한다. 그래서 `config/hsv_active.yaml`이 꼭 있어야 한다(없으면 `[ABORT]`).
 
@@ -26,7 +27,7 @@ python3 test_camera_and_detector.py --camera csi --detector opencv --tune-hsv --
 
 # 5) 실행: 회차마다 같은 명령. "[확인] ... Enter"가 뜨면 시작 신호에 맞춰 Enter
 python3 jetson_runner.py --mode ros2 --camera csi --hsv-config config/hsv_active.yaml \
-    --homography homography.json --loop-dt real --edge-rot-far-max-deg 0 --show
+    --homography homography.json --show
 
 # 6) 끝나면 팔을 손으로 받친 채 토크 OFF, 터미널 1은 Ctrl+C
 ros2 service call /robot/set_torque std_srvs/srv/SetBool "{data: false}"
