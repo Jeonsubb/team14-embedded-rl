@@ -1,0 +1,1 @@
+OUT=/tmp/rl_ana/hext2 zsh /tmp/hs/hext2.sh f8y:/tmp/rl_ana/kit_f8n:yolo hby:/tmp/rl_ana/kit_hsb:yolo hcy:/tmp/rl_ana/kit_hsc:yolo hay:/tmp/rl_ana/kit_hsa:yolo f8h:/tmp/rl_ana/kit_f8n:yolo_hsv hbh:/tmp/rl_ana/kit_hsb:yolo_hsv hch:/tmp/rl_ana/kit_hsc:yolo_hsv

@@ -4,7 +4,7 @@
 #   bash sim_fold/eval_final.sh                                        # 최종 정책 policy/hs_c.zip, 영상 없음
 #   bash sim_fold/eval_final.sh policy/hs_c.zip eval/my.json my.mp4     # 제출 영상과 같은 영상
 #   bash sim_fold/eval_final.sh policy/dst16_c.zip eval/fold8.json      # 비교용 fold8
-# SB3 모델 zip(policy/)은 용량 때문에 저장소에 없고 제출 코드 zip에 들어 있다.
+# SB3 모델 zip은 저장소의 policy/에 있다 (hs_c, dst16_c, dst8_0, dst7_3, dst6_0, zpp7).
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TOP="$(dirname "$HERE")"
