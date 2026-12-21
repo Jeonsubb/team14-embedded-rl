@@ -24,6 +24,16 @@ tensorboard/
 !jetson_kit/models/*.pt
 !jetson_kit_fold/models/*.npz
 !jetson_kit_fold/models/*.pt
+!jetson_kit_fold8/models/*.npz
+!jetson_kit_fold8/models/*.pt
+!jetson_kit_fold9/models/*.npz
+!jetson_kit_fold9/models/*.pt
+!jetson_kit_fold9_yolo/models/*.npz
+!jetson_kit_fold9_yolo/models/*.pt
+
+# Exception: the final SB3 policy and the distillation teachers/students
+# (3.7 MB each) so the simulation evaluation runs straight from a clone.
+!policy/*.zip
 
 # sim_fold/eval_final.sh links the MuJoCo models here at run time
 sim_fold/models

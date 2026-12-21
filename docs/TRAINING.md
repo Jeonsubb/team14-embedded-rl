@@ -1,6 +1,6 @@
 # 학습 세부 사항: 정책 구조, 보상 함수, 학습·평가 명령
 
-이 문서는 최종 정책의 바탕이 된 SAC 학습(처음부터 학습 → 실물 조건 이어 학습)의 세부 사항을 정리한다. 저장소 전체 개요와 최종 구성은 [README](../README.md)에 있다. 증류 단계(dst6_0 → dst16_c → hs_c)의 도구와 명령은 제출 코드 zip의 `experiments/distill_tools/`에 있다.
+이 문서는 최종 정책의 바탕이 된 SAC 학습(처음부터 학습 → 실물 조건 이어 학습)의 세부 사항을 정리한다. 저장소 전체 개요와 최종 구성은 [README](../README.md)에 있다. 증류 단계(dst6_0 → dst16_c → hs_c)의 도구와 명령은 [`experiments/distill_tools/`](../experiments/distill_tools)에 있고, 재현 순서는 [REPRODUCE.md](REPRODUCE.md)에 정리했다.
 
 ## 비대칭 Actor-Critic 정책
 
@@ -27,7 +27,7 @@ model = SAC(
 
 ## 보상 함수
 
-증류 전 마지막 SAC 모델 `runs/v4_realft_zpp7/ckpt_150000.zip`(zpp7)을 학습할 때 쓴 보상이다. 이후의 증류 모델(dst6_0 → dst8_0 → dst16_c → hs_c)은 이 정책을 선생 데이터로 다듬은 것이라 보상을 새로 쓰지 않았다. 보상은 두 부분으로 나뉜다.
+증류 전 마지막 SAC 모델 `runs/v4_realft_zpp7/ckpt_150000.zip`(zpp7, 저장소의 `policy/zpp7.zip`과 같은 파일)을 학습할 때 쓴 보상이다. 이후의 증류 모델(dst6_0 → dst8_0 → dst16_c → hs_c)은 이 정책을 선생 데이터로 다듬은 것이라 보상을 새로 쓰지 않았다. 보상은 두 부분으로 나뉜다.
 
 - **기본 보상:** `src/reward.py`의 `compute_reward()`가 계산한다.
 - **실물 맞춤 추가 항:** 이어 학습 때 추가한 항이며, 학습 환경 `src/env.py`의 `step()` 안에서 환경 변수(`REALFT_*`)로 켠다.
